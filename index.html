@@ -4,10 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#14532d">
+<meta name="color-scheme" content="light dark">
 <title>Hisaab - Shop Ledger</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314532d'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='white'%3E%E2%82%B9%3C/text%3E%3C/svg%3E">
 <style>
-  :root { --bg:#f6f3ea; --card:#fffdf8; --ink:#1d241f; --muted:#5d665f; --line:#ddd6c4; --brand:#14532d; --due:#a4261d; --paid:#17663a; }
+  :root { --bg:#f6f3ea; --card:#fffdf8; --ink:#1d241f; --muted:#5d665f; --line:#ddd6c4; --brand:#14532d; --due:#a4261d; --paid:#17663a;
+          --accent:#14532d; --field:#fff; --edge:#8d8672; --picked:#e3efe4; color-scheme:light dark; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1511; --card:#19221c; --ink:#edf2ed; --muted:#b0bcb3; --line:#35443a; --brand:#17603a; --due:#ff9f95; --paid:#82dca2;
+            --accent:#90dcaa; --field:#0f1612; --edge:#6d8073; --picked:#1f4230; }
+  }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans Devanagari","Noto Sans Telugu",sans-serif; }
@@ -20,13 +26,13 @@
   .total-label { margin:12px 0 0; opacity:.85; font-size:.9rem; }
   #total-outstanding { margin:0; font-size:2rem; font-weight:700; overflow-wrap:anywhere; }
   select, input, textarea, button, .btn { font:inherit; min-height:46px; border-radius:10px; }
-  input, textarea, select { width:100%; border:1px solid #b9b29f; background:#fff; color:var(--ink); padding:9px 11px; }
+  input, textarea, select { width:100%; border:1px solid var(--edge); background:var(--field); color:var(--ink); padding:9px 11px; }
   header select { width:auto; flex:none; }
   textarea { min-height:110px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:16px; }
   button, .btn { cursor:pointer; border:1px solid var(--brand); background:var(--brand); color:#fff; padding:9px 14px; font-weight:600; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
-  .btn.ghost, button.ghost { background:transparent; color:var(--brand); }
+  .btn.ghost, button.ghost { background:transparent; color:var(--accent); border-color:var(--accent); }
   button.danger { border-color:var(--due); background:transparent; color:var(--due); }
-  button.danger.armed { background:var(--due); color:#fff; }
+  button.danger.armed { background:var(--due); color:var(--card); }
   .wa { background:#0b6b41; border-color:#0b6b41; }
   :focus-visible { outline:3px solid #e0a100; outline-offset:2px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-top:14px; }
@@ -49,11 +55,11 @@
   .seg { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .seg label { margin:0; position:relative; }
   .seg input { position:absolute; opacity:0; width:1px; height:1px; min-height:0; }
-  .seg span { display:flex; align-items:center; justify-content:center; text-align:center; min-height:50px; border:2px solid var(--line); border-radius:10px; padding:6px; background:#fff; cursor:pointer; }
-  .seg input:checked + span { border-color:var(--brand); background:#e3efe4; }
+  .seg span { display:flex; align-items:center; justify-content:center; text-align:center; min-height:50px; border:2px solid var(--line); border-radius:10px; padding:6px; background:var(--field); cursor:pointer; }
+  .seg input:checked + span { border-color:var(--accent); background:var(--picked); }
   .seg input:focus-visible + span { outline:3px solid #e0a100; }
   .entry { display:flex; justify-content:space-between; gap:10px; }
-  .shot-btn { padding:0; border:1px solid var(--line); background:#fff; margin-top:8px; width:76px; height:76px; overflow:hidden; }
+  .shot-btn { padding:0; border:1px solid var(--line); background:var(--field); margin-top:8px; width:76px; height:76px; overflow:hidden; }
   .shot-btn img { width:100%; height:100%; object-fit:cover; display:block; }
   #viewer { position:fixed; inset:0; background:rgba(0,0,0,.9); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:14px; z-index:10; }
   #viewer img { max-width:100%; max-height:80vh; }
