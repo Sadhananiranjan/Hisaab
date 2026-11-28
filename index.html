@@ -4,10 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#14532d">
+<meta name="color-scheme" content="light dark">
 <title>Hisaab - Shop Ledger</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314532d'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='white'%3E%E2%82%B9%3C/text%3E%3C/svg%3E">
 <style>
-  :root { --bg:#f6f3ea; --card:#fffdf8; --ink:#1d241f; --muted:#5d665f; --line:#ddd6c4; --brand:#14532d; --due:#a4261d; --paid:#17663a; }
+  :root { --bg:#f6f3ea; --card:#fffdf8; --ink:#1d241f; --muted:#5d665f; --line:#ddd6c4; --brand:#14532d; --due:#a4261d; --paid:#17663a;
+          --accent:#14532d; --field:#fff; --edge:#8d8672; --picked:#e3efe4; color-scheme:light dark; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1511; --card:#19221c; --ink:#edf2ed; --muted:#b0bcb3; --line:#35443a; --brand:#17603a; --due:#ff9f95; --paid:#82dca2;
+            --accent:#90dcaa; --field:#0f1612; --edge:#6d8073; --picked:#1f4230; }
+  }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans Devanagari","Noto Sans Telugu",sans-serif; }
@@ -20,13 +26,13 @@
   .total-label { margin:12px 0 0; opacity:.85; font-size:.9rem; }
   #total-outstanding { margin:0; font-size:2rem; font-weight:700; overflow-wrap:anywhere; }
   select, input, textarea, button, .btn { font:inherit; min-height:46px; border-radius:10px; }
-  input, textarea, select { width:100%; border:1px solid #b9b29f; background:#fff; color:var(--ink); padding:9px 11px; }
+  input, textarea, select { width:100%; border:1px solid var(--edge); background:var(--field); color:var(--ink); padding:9px 11px; }
   header select { width:auto; flex:none; }
   textarea { min-height:110px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:16px; }
   button, .btn { cursor:pointer; border:1px solid var(--brand); background:var(--brand); color:#fff; padding:9px 14px; font-weight:600; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
-  .btn.ghost, button.ghost { background:transparent; color:var(--brand); }
+  .btn.ghost, button.ghost { background:transparent; color:var(--accent); border-color:var(--accent); }
   button.danger { border-color:var(--due); background:transparent; color:var(--due); }
-  button.danger.armed { background:var(--due); color:#fff; }
+  button.danger.armed { background:var(--due); color:var(--card); }
   .wa { background:#0b6b41; border-color:#0b6b41; }
   :focus-visible { outline:3px solid #e0a100; outline-offset:2px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-top:14px; }
@@ -49,11 +55,11 @@
   .seg { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .seg label { margin:0; position:relative; }
   .seg input { position:absolute; opacity:0; width:1px; height:1px; min-height:0; }
-  .seg span { display:flex; align-items:center; justify-content:center; text-align:center; min-height:50px; border:2px solid var(--line); border-radius:10px; padding:6px; background:#fff; cursor:pointer; }
-  .seg input:checked + span { border-color:var(--brand); background:#e3efe4; }
+  .seg span { display:flex; align-items:center; justify-content:center; text-align:center; min-height:50px; border:2px solid var(--line); border-radius:10px; padding:6px; background:var(--field); cursor:pointer; }
+  .seg input:checked + span { border-color:var(--accent); background:var(--picked); }
   .seg input:focus-visible + span { outline:3px solid #e0a100; }
   .entry { display:flex; justify-content:space-between; gap:10px; }
-  .shot-btn { padding:0; border:1px solid var(--line); background:#fff; margin-top:8px; width:76px; height:76px; overflow:hidden; }
+  .shot-btn { padding:0; border:1px solid var(--line); background:var(--field); margin-top:8px; width:76px; height:76px; overflow:hidden; }
   .shot-btn img { width:100%; height:100%; object-fit:cover; display:block; }
   #viewer { position:fixed; inset:0; background:rgba(0,0,0,.9); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:14px; z-index:10; }
   #viewer img { max-width:100%; max-height:80vh; }
@@ -152,6 +158,8 @@
         <div id="shot-wrap">
           <label for="shot-input" data-t="shot"></label>
           <input id="shot-input" type="file" accept="image/*">
+          <p id="ocr-status" class="msg" role="status"></p>
+          <div id="ocr-choices" class="actions"></div>
           <label id="remove-shot-wrap" hidden><input id="remove-shot" type="checkbox" style="width:auto;min-height:0"> <span data-t="removeShot"></span></label>
         </div>
         <button type="submit" id="entry-save"></button>
@@ -187,7 +195,8 @@ const TEXT = {
     cShort:'Credit', pShort:'Payment', balance:'Balance', advance:'advance', noCustomers:'No customers yet. Add one below or import a shop.', noMatch:'No customer matches.', noOverdue:'Nobody owes money right now.', noEntries:'No entries yet.',
     sincePay:'{n} days since last payment', never:'No payment yet, {n} days since first credit',
     msgDue:'Namaste {name}, your balance at {shop} is {amt}. Please pay when convenient. Thank you.', msgClear:'Namaste {name}, your balance at {shop} is {amt}. Thank you.', msgAdvance:'Namaste {name}, you have an advance of {amt} with {shop}. Thank you.', payUpi:'Pay by UPI:',
-    eName:'Enter the customer name.', ePhone:'Phone must be exactly 10 digits, numbers only.', eDup:'This phone number is already added.', eAmount:'Enter an amount above 0, with at most 2 decimals.', eDate:'Choose a date.', eImage:'Could not read that picture. Try another image.', eFull:'Could not save. Phone storage for this site is full or blocked.', eUpi:'Enter a UPI ID like name@bank, or leave it empty.', saved:'Saved.' },
+    eName:'Enter the customer name.', ePhone:'Phone must be exactly 10 digits, numbers only.', eDup:'This phone number is already added.', eAmount:'Enter an amount above 0, with at most 2 decimals.', eDate:'Choose a date.', eImage:'Could not read that picture. Try another image.', eFull:'Could not save. Phone storage for this site is full or blocked.', eUpi:'Enter a UPI ID like name@bank, or leave it empty.', saved:'Saved.',
+    ocrBusy:'Reading the amount from the picture… You can also type it.', ocrFilled:'Read {amt} from the picture. Please check it before saving.', ocrPick:'Check the picture and choose the correct amount.', ocrUse:'Use {amt}', ocrNone:'Could not read the amount. Please type it.' },
   hi: { total:'कुल बकाया', search:'नाम या फ़ोन से खोजें', all:'सभी ग्राहक', overdue:'पुराना बकाया', overdueHint:'जिन पर पैसा बाकी है, सबसे लंबे समय से भुगतान न करने वाले पहले।',
     addCustomer:'ग्राहक जोड़ें', name:'नाम', phone:'फ़ोन (10 अंक)', importTitle:'दुकान का डेटा लाएँ', importHint:'दुकान का JSON यहाँ पेस्ट करें। इस फ़ोन का डेटा बदल जाएगा।', importGo:'इम्पोर्ट करें', undo:'इम्पोर्ट वापस लें',
     settings:'दुकान सेटिंग', shopName:'दुकान का नाम', upi:'UPI ID (रिमाइंडर में जुड़ेगी)', save:'सेव करें', csv:'CSV डाउनलोड करें', back:'← सभी ग्राहक', credit:'उधार (सामान दिया)', payment:'भुगतान (पैसे मिले)',
@@ -196,7 +205,8 @@ const TEXT = {
     cShort:'उधार', pShort:'भुगतान', balance:'बकाया', advance:'अग्रिम', noCustomers:'अभी कोई ग्राहक नहीं। नीचे जोड़ें या इम्पोर्ट करें।', noMatch:'कोई ग्राहक नहीं मिला।', noOverdue:'अभी किसी पर बकाया नहीं है।', noEntries:'अभी कोई एंट्री नहीं।',
     sincePay:'आखिरी भुगतान को {n} दिन', never:'कोई भुगतान नहीं, पहले उधार को {n} दिन',
     msgDue:'नमस्ते {name}, {shop} में आपका बकाया {amt} है। सुविधा अनुसार भुगतान करें। धन्यवाद।', msgClear:'नमस्ते {name}, {shop} में आपका बकाया {amt} है। धन्यवाद।', msgAdvance:'नमस्ते {name}, {shop} के पास आपका {amt} अग्रिम जमा है। धन्यवाद।', payUpi:'UPI से भुगतान करें:',
-    eName:'ग्राहक का नाम लिखें।', ePhone:'फ़ोन नंबर ठीक 10 अंकों का होना चाहिए।', eDup:'यह फ़ोन नंबर पहले से जुड़ा है।', eAmount:'0 से बड़ी रकम लिखें (अधिकतम 2 दशमलव)।', eDate:'तारीख चुनें।', eImage:'यह तस्वीर नहीं खुली। दूसरी तस्वीर चुनें।', eFull:'सेव नहीं हुआ। स्टोरेज भर गया है या बंद है।', eUpi:'name@bank जैसी UPI ID लिखें, या खाली छोड़ें।', saved:'सेव हो गया।' },
+    eName:'ग्राहक का नाम लिखें।', ePhone:'फ़ोन नंबर ठीक 10 अंकों का होना चाहिए।', eDup:'यह फ़ोन नंबर पहले से जुड़ा है।', eAmount:'0 से बड़ी रकम लिखें (अधिकतम 2 दशमलव)।', eDate:'तारीख चुनें।', eImage:'यह तस्वीर नहीं खुली। दूसरी तस्वीर चुनें।', eFull:'सेव नहीं हुआ। स्टोरेज भर गया है या बंद है।', eUpi:'name@bank जैसी UPI ID लिखें, या खाली छोड़ें।', saved:'सेव हो गया।',
+    ocrBusy:'तस्वीर से रकम पढ़ी जा रही है… आप खुद भी लिख सकते हैं।', ocrFilled:'तस्वीर से {amt} पढ़ा गया। सेव करने से पहले जाँचें।', ocrPick:'तस्वीर देखकर सही रकम चुनें।', ocrUse:'{amt} लें', ocrNone:'रकम पढ़ी नहीं जा सकी। कृपया लिखें।' },
   te: { total:'మొత్తం బాకీ', search:'పేరు లేదా ఫోన్‌తో వెతకండి', all:'అందరు ఖాతాదారులు', overdue:'పాత బాకీలు', overdueHint:'డబ్బు బాకీ ఉన్నవారు; ఎక్కువ రోజులుగా చెల్లించనివారు ముందు.',
     addCustomer:'ఖాతాదారుని చేర్చండి', name:'పేరు', phone:'ఫోన్ (10 అంకెలు)', importTitle:'షాప్ డేటా దిగుమతి', importHint:'షాప్ JSON ఇక్కడ పేస్ట్ చేయండి. ఈ ఫోన్‌లోని డేటా మారుతుంది.', importGo:'దిగుమతి చేయండి', undo:'దిగుమతి రద్దు',
     settings:'షాప్ సెట్టింగులు', shopName:'షాప్ పేరు', upi:'UPI ID (రిమైండర్‌లో చేరుతుంది)', save:'సేవ్ చేయండి', csv:'CSV డౌన్‌లోడ్', back:'← అందరు ఖాతాదారులు', credit:'అప్పు (సరుకు ఇచ్చాం)', payment:'చెల్లింపు (డబ్బు వచ్చింది)',
@@ -205,7 +215,8 @@ const TEXT = {
     cShort:'అప్పు', pShort:'చెల్లింపు', balance:'బాకీ', advance:'అడ్వాన్స్', noCustomers:'ఇంకా ఖాతాదారులు లేరు. కింద చేర్చండి లేదా దిగుమతి చేయండి.', noMatch:'ఎవరూ దొరకలేదు.', noOverdue:'ప్రస్తుతం ఎవరికీ బాకీ లేదు.', noEntries:'ఇంకా ఎంట్రీలు లేవు.',
     sincePay:'చివరి చెల్లింపు తర్వాత {n} రోజులు', never:'చెల్లింపు లేదు, మొదటి అప్పు తర్వాత {n} రోజులు',
     msgDue:'నమస్తే {name}, {shop}లో మీ బాకీ {amt}. వీలు చూసుకుని చెల్లించండి. ధన్యవాదాలు.', msgClear:'నమస్తే {name}, {shop}లో మీ బాకీ {amt}. ధన్యవాదాలు.', msgAdvance:'నమస్తే {name}, {shop} వద్ద మీ అడ్వాన్స్ {amt}. ధన్యవాదాలు.', payUpi:'UPI ద్వారా చెల్లించండి:',
-    eName:'ఖాతాదారుని పేరు రాయండి.', ePhone:'ఫోన్ నంబర్ సరిగ్గా 10 అంకెలు ఉండాలి.', eDup:'ఈ ఫోన్ నంబర్ ఇప్పటికే ఉంది.', eAmount:'0 కంటే ఎక్కువ మొత్తం రాయండి (గరిష్ఠంగా 2 దశాంశాలు).', eDate:'తేదీ ఎంచుకోండి.', eImage:'ఆ చిత్రం తెరుచుకోలేదు. మరొకటి ప్రయత్నించండి.', eFull:'సేవ్ కాలేదు. స్టోరేజ్ నిండింది లేదా నిలిపివేయబడింది.', eUpi:'name@bank లాంటి UPI ID రాయండి, లేదా ఖాళీగా వదలండి.', saved:'సేవ్ అయింది.' }
+    eName:'ఖాతాదారుని పేరు రాయండి.', ePhone:'ఫోన్ నంబర్ సరిగ్గా 10 అంకెలు ఉండాలి.', eDup:'ఈ ఫోన్ నంబర్ ఇప్పటికే ఉంది.', eAmount:'0 కంటే ఎక్కువ మొత్తం రాయండి (గరిష్ఠంగా 2 దశాంశాలు).', eDate:'తేదీ ఎంచుకోండి.', eImage:'ఆ చిత్రం తెరుచుకోలేదు. మరొకటి ప్రయత్నించండి.', eFull:'సేవ్ కాలేదు. స్టోరేజ్ నిండింది లేదా నిలిపివేయబడింది.', eUpi:'name@bank లాంటి UPI ID రాయండి, లేదా ఖాళీగా వదలండి.', saved:'సేవ్ అయింది.',
+    ocrBusy:'చిత్రం నుండి మొత్తం చదువుతున్నాం… మీరే రాయవచ్చు.', ocrFilled:'చిత్రం నుండి {amt} చదివాం. సేవ్ చేసే ముందు సరిచూడండి.', ocrPick:'చిత్రం చూసి సరైన మొత్తం ఎంచుకోండి.', ocrUse:'{amt} వాడండి', ocrNone:'మొత్తం చదవలేకపోయాం. దయచేసి రాయండి.' }
 };
 
 const $ = id => document.getElementById(id);
@@ -410,12 +421,151 @@ function route() {
   render();
 }
 
+/* ---------- reading the amount from a payment screenshot ----------
+   Uses the Tesseract.js text reader, downloaded only when a picture is chosen.
+   The picture is read on this phone and is not uploaded. */
+const OCR_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+const OCR_HASH = 'sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM';
+let ocrWorker = null, ocrRun = 0, autoAmount = null;
+
+function getWorker() {
+  if (!ocrWorker) {
+    ocrWorker = new Promise((resolve, reject) => {
+      if (window.Tesseract) return resolve();
+      const tag = el('script', { src: OCR_SRC, integrity: OCR_HASH, crossorigin: 'anonymous' });
+      tag.onload = resolve;
+      tag.onerror = () => { tag.remove(); reject(new Error('offline')); };
+      document.head.append(tag);
+    }).then(() => window.Tesseract.createWorker('eng', 1, { errorHandler: () => {} }))
+      .then(async w => { await w.setParameters({ tessedit_pageseg_mode: '3' }); return w; });
+    ocrWorker.catch(() => { ocrWorker = null; });
+  }
+  return ocrWorker;
+}
+
+/* Grey picture with dark text on a light background, at a chosen width. */
+function prepare(bitmap, width) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = Math.min(2600, Math.max(1, Math.round(bitmap.height * width / bitmap.width)));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, width, Math.round(bitmap.height * width / bitmap.width));
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height), px = image.data;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) { const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; px[i] = px[i + 1] = px[i + 2] = g; sum += g; }
+  if (sum / (px.length / 4) < 110) for (let i = 0; i < px.length; i += 4) px[i] = px[i + 1] = px[i + 2] = 255 - px[i];
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+function amountInWords(text) {
+  const m = text.match(/rupees\s+([a-z\s-]+?)\s+only/i);
+  if (!m) return null;
+  const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+  const tens = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+  const scale = { thousand: 1000, lakh: 100000, crore: 10000000 };
+  let total = 0, part = 0;
+  for (const w of m[1].toLowerCase().split(/[\s-]+/)) {
+    if (small.includes(w)) part += small.indexOf(w);
+    else if (w in tens) part += tens[w];
+    else if (w === 'hundred') part *= 100;
+    else if (w in scale) { total += part * scale[w]; part = 0; }
+    else if (w !== 'and') return null;
+  }
+  return (total + part) * 100 || null;
+}
+
+/* Returns the likely amounts in paise: one if fairly clear, two if the user must choose. */
+function findAmounts(lines) {
+  for (const l of lines) { const words = amountInWords(l.text); if (words) return [words]; }
+  const NUM = '(\\d{1,3}(?:,\\d{2,3})+|\\d{1,7})(\\.\\d{1,2})?(?:\\s?/-)?';
+  const marked = new RegExp('(?:₹|\\bRs\\.?|\\bINR)\\s*' + NUM + '(?![\\d,])', 'i');
+  const symbol = new RegExp('(?:^|\\s)[₹¥%<€£=&R]\\s?' + NUM + '$');
+  const alone = new RegExp('^' + NUM + '$');
+  const sure = [], bare = [];
+  for (const l of lines) {
+    const text = l.text.trim();
+    if (/balance|cashback|reward/i.test(text)) continue;
+    let m = text.match(marked) || text.match(symbol);
+    if (m) { const p = parseAmount(m[1] + (m[2] || '')); if (p) sure.push({ p, size: l.size }); continue; }
+    m = text.match(alone);
+    if (m && !/^(19|20)\d\d$/.test(text)) { const p = parseAmount(m[1] + (m[2] || '')); if (p) bare.push({ p, size: l.size, num: m[1], dec: m[2] || '' }); }
+  }
+  /* biggest text wins, then the amount seen most often */
+  const best = list => {
+    const score = c => Math.max(...list.filter(x => x.p === c.p).map(x => x.size));
+    const count = c => list.filter(x => x.p === c.p).length;
+    return [...list].sort((a, b) => (Math.abs(score(b) - score(a)) > score(a) * 0.15 ? score(b) - score(a) : count(b) - count(a)))[0];
+  };
+  const big = bare.length ? best(bare) : null;
+  if (sure.length) return [best(sure).p];
+  if (!big) return [];
+  /* The rupee sign is often read as a leading 3, for example Rs 5 as "35". */
+  const rest = big.num.slice(1);
+  if (big.num[0] === '3' && /^[1-9]/.test(rest)) {
+    const without = parseAmount(rest + big.dec);
+    if (bare.some(x => x.p === without)) return [without];
+    return [without, big.p];
+  }
+  return [big.p];
+}
+
+async function readAmounts(file) {
+  const worker = await getWorker();
+  const bitmap = await createImageBitmap(file);
+  const lines = [];
+  for (const width of [720, 1080]) {
+    const { data } = await worker.recognize(prepare(bitmap, width), {}, { blocks: true, text: true });
+    (data.blocks || []).forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l =>
+      lines.push({ text: l.text.trim(), size: (l.bbox.y1 - l.bbox.y0) / width }))));
+  }
+  bitmap.close();
+  return findAmounts(lines);
+}
+
+/* Forget any reading in progress and remove an amount that came from a picture. */
+function clearReading() {
+  ocrRun += 1;
+  if (autoAmount !== null && $('amount').value === autoAmount) $('amount').value = '';
+  autoAmount = null;
+  $('ocr-status').textContent = '';
+  $('ocr-choices').replaceChildren();
+}
+
+async function readShot(file) {
+  clearReading();
+  const run = ocrRun;
+  say('ocr-status', t('ocrBusy'), false);
+  let found = [], timer;
+  try {
+    found = await Promise.race([readAmounts(file), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('slow')), 60000); })]);
+  } catch (e) { found = []; }
+  clearTimeout(timer);
+  if (run !== ocrRun) return;
+  if (!found.length) return say('ocr-status', t('ocrNone'), true);
+  const field = $('amount');
+  if (found.length === 1 && !field.value.trim()) {
+    field.value = autoAmount = String(found[0] / 100);
+    return say('ocr-status', t('ocrFilled', { amt: rupees(found[0]) }), false);
+  }
+  if (found.length === 1 && parseAmount(field.value) === found[0]) { $('ocr-status').textContent = ''; return; }
+  say('ocr-status', t('ocrPick'), false);
+  $('ocr-choices').replaceChildren(...found.map(p => el('button', { type: 'button', class: 'ghost', 'data-ocr': String(p / 100), onclick: () => {
+    field.value = String(p / 100); autoAmount = field.value;
+    $('ocr-choices').replaceChildren();
+    say('ocr-status', t('ocrFilled', { amt: rupees(p) }), false);
+  } }, t('ocrUse', { amt: rupees(p) }))));
+}
+
 /* ---------- entry form ---------- */
 const form = $('entry-form');
 const chosenType = () => form.elements.type.value;
 const syncShotField = () => { $('shot-wrap').hidden = chosenType() !== 'payment'; };
 
 function resetEntryForm() {
+  clearReading();
   editingId = null;
   form.reset();
   $('date').value = today();
@@ -493,9 +643,17 @@ form.addEventListener('submit', async ev => {
   }
 });
 form.addEventListener('change', ev => {
-  if (ev.target.id === 'shot-input' && ev.target.files.length) form.elements.type.value = 'payment';
+  if (ev.target.id === 'shot-input') {
+    if (ev.target.files.length) { form.elements.type.value = 'payment'; readShot(ev.target.files[0]); }
+    else clearReading();
+  }
+  if (ev.target.name === 'type') {
+    if (chosenType() !== 'payment') clearReading();
+    else if ($('shot-input').files.length) readShot($('shot-input').files[0]);
+  }
   syncShotField();
 });
+$('amount').addEventListener('input', () => { autoAmount = null; });
 $('edit-cancel').addEventListener('click', () => { resetEntryForm(); render(); });
 
 /* ---------- customers ---------- */
@@ -646,6 +804,7 @@ $('tab-overdue').addEventListener('click', () => { view = 'overdue'; renderHome(
 $('lang').addEventListener('change', () => {
   lang = $('lang').value;
   try { localStorage.setItem(LANG, lang); } catch (e) {}
+  $('ocr-status').textContent = ''; $('ocr-choices').replaceChildren();
   ['cust-msg', 'entry-msg', 'import-msg', 'settings-msg'].forEach(id => { $(id).textContent = ''; });
   render();
 });
