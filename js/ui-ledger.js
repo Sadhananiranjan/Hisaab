@@ -1,0 +1,433 @@
+/* Customer ledger screens (the original Hisaab, with fixes). */
+(() => {
+'use strict';
+const H = window.H;
+const { $, el, t, say, money, balanceOf } = H;
+
+let view = 'all', currentPhone = null, editingId = null, editingSnapshot = '', viewerReturn = null;
+const db = () => H.ledger.data;
+const current = () => db().customers.find(c => c.phone === currentPhone);
+const balanceClass = b => 'amt ' + (b > 0 ? 'due' : 'paid');
+const errorKey = code => t(code);
+
+const remindButton = c => el('a', { class: 'btn wa', 'data-remind': c.phone, href: H.reminderLink(c), target: '_blank', rel: 'noopener' }, t('remind'));
+function balanceBlock(bal) {
+  return el('span', { class: balanceClass(bal) },
+    el('span', { 'data-balance': '' }, money(bal)),
+    bal < 0 ? el('span', { class: 'muted' }, ' ' + t('advance')) : null);
+}
+
+/* ---------- list ---------- */
+function renderHome() {
+  const q = $('search').value.trim().toLowerCase();
+  const digits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, '') : '';
+  let list = db().customers.filter(c => !q || c.name.toLowerCase().includes(q) || c.phone.includes(q) || (digits && c.phone.includes(digits)));
+  if (view === 'overdue') {
+    list = list.filter(c => balanceOf(c) > 0).sort((a, b) => H.overdueInfo(b).days - H.overdueInfo(a).days || balanceOf(b) - balanceOf(a));
+  }
+  $('list').replaceChildren(...list.map(c => {
+    const info = view === 'overdue' ? H.overdueInfo(c) : null;
+    return el('li', { class: 'row', 'data-customer': c.phone },
+      el('a', { class: 'open', href: '#c/' + c.phone },
+        el('span', { class: 'who' }, el('strong', {}, c.name), el('span', { class: 'muted' }, c.phone),
+          info ? el('span', { class: 'muted block', 'data-days': info.days }, t(info.paid ? 'sincePay' : 'never', { n: info.days })) : null),
+        balanceBlock(balanceOf(c))),
+      el('div', { class: 'actions' }, remindButton(c)));
+  }));
+  $('empty').textContent = list.length ? '' : t(!db().customers.length ? 'noCustomers' : q ? 'noMatch' : 'noOverdue');
+  for (const [id, name] of [['tab-all', 'all'], ['tab-overdue', 'overdue']]) {
+    $(id).className = view === name ? '' : 'ghost';
+    $(id).setAttribute('aria-pressed', String(view === name));
+  }
+  $('overdue-hint').hidden = view !== 'overdue';
+  $('import-undo').hidden = H.undoInfo() === null;
+}
+
+/* ---------- one customer ---------- */
+function renderCustomer() {
+  const c = current();
+  $('cust-head').setAttribute('data-customer', c.phone);
+  $('cust-head').replaceChildren(
+    el('div', { class: 'open' },
+      el('span', { class: 'who' }, el('strong', {}, c.name), el('span', { class: 'muted' }, c.phone)),
+      balanceBlock(balanceOf(c))),
+    el('div', { class: 'actions' }, remindButton(c)));
+  const sorted = [...c.entries].sort(H.newestFirst);
+  $('entries').replaceChildren(...(sorted.length ? sorted.map(entryRow) : [el('li', { class: 'muted' }, t('noEntries'))]));
+  $('delete-customer').replaceChildren(H.confirmButton(t('delCustomer'), { id: 'cust-delete' }, deleteCustomer));
+  $('delete-customer-warn').textContent = balanceOf(c) ? t('delCustomerBalance', { amt: money(balanceOf(c)) }) : t('delCustomerHint');
+  syncEntryForm();
+}
+
+function entryRow(e) {
+  const remove = H.confirmButton(t('del'), { 'data-delete': e.id }, () => {
+    const next = H.ledger.copy();
+    const c = next.customers.find(x => x.phone === currentPhone);
+    if (!c) return;
+    c.entries = c.entries.filter(x => x.id !== e.id);
+    const error = H.ledger.commit(next);
+    if (error) { H.render(); return say('entry-msg', errorKey(error), true); }
+    if (editingId === e.id) resetEntryForm();
+    H.render();
+    say('entry-msg', t('deleted'), false);
+  });
+  const shot = e.shot ? el('button', { type: 'button', class: 'shot-btn', 'aria-label': t('viewShot'), onclick: ev => openViewer(e.shot, ev.currentTarget) },
+    el('img', { 'data-shot': '', src: e.shot, alt: t('shotAlt') })) : null;
+  return el('li', { class: 'row', 'data-entry': e.type },
+    el('div', { class: 'entry' },
+      el('div', { class: 'who' }, el('strong', {}, t(e.type === 'credit' ? 'cShort' : 'pShort')),
+        el('span', { class: 'muted' }, H.niceDate(e.date) + (e.note ? ' · ' + e.note : '')),
+        e.orderId ? el('span', { class: 'tag' }, t('fromOrder')) : null),
+      el('span', { class: 'amt ' + (e.type === 'credit' ? 'due' : 'paid') }, (e.type === 'credit' ? '+ ' : '− ') + money(e.paise))),
+    shot,
+    el('div', { class: 'actions' }, el('button', { type: 'button', class: 'ghost', 'data-edit': e.id, onclick: () => startEdit(e) }, t('edit')), remove));
+}
+
+/* ---------- screenshot viewer ---------- */
+function openViewer(src, from) {
+  viewerReturn = from;
+  $('viewer-img').src = src;
+  $('viewer').hidden = false;
+  document.body.classList.add('locked');
+  $('viewer-close').focus();
+}
+H.closeViewer = () => {
+  if ($('viewer').hidden) return;
+  $('viewer').hidden = true;
+  $('viewer-img').removeAttribute('src');
+  document.body.classList.remove('locked');
+  if (viewerReturn && viewerReturn.isConnected) viewerReturn.focus();
+};
+
+/* ---------- entry form ---------- */
+const form = $('entry-form');
+const chosenType = () => form.elements.type.value;
+const editedEntry = () => { const c = current(); return c && c.entries.find(e => e.id === editingId); };
+function syncEntryForm() {
+  const editing = editedEntry();
+  const payment = chosenType() === 'payment';
+  const saved = !!(editing && editing.shot);
+  /* Stay visible while a saved screenshot is at stake, so it is never dropped silently. */
+  $('shot-wrap').hidden = !payment && !saved;
+  $('shot-pick').hidden = !payment;
+  $('remove-shot-wrap').hidden = !saved;
+  $('entry-title').textContent = t(editingId ? 'editEntry' : 'newEntry');
+  $('entry-save').textContent = t(editingId ? 'update' : 'saveEntry');
+  $('edit-cancel').hidden = !editingId;
+}
+function resetEntryForm() {
+  H.clearReading();
+  editingId = null; editingSnapshot = '';
+  form.reset();
+  $('date').value = H.today();
+  $('date').max = H.today();
+  $('entry-msg').textContent = '';
+  syncEntryForm();
+}
+function startEdit(e) {
+  resetEntryForm();
+  editingId = e.id;
+  editingSnapshot = JSON.stringify(e);
+  form.elements.type.value = e.type;
+  $('amount').value = String(e.paise / 100);
+  $('date').value = e.date;
+  /* An older entry may carry a later date (imported data); do not block editing it. */
+  if (e.date > H.today()) $('date').max = e.date;
+  $('note').value = e.note;
+  renderCustomer();
+  $('entry-title').scrollIntoView({ block: 'start' });
+}
+
+let saving = false;
+form.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  if (saving) return;
+  const phone = currentPhone, id = editingId, snapshot = editingSnapshot, type = chosenType();
+  const paise = H.parseAmount($('amount').value);
+  const date = $('date').value, note = $('note').value.trim();
+  if (paise === null) return say('entry-msg', t('eAmount'), true);
+  if (!H.validDate(date)) return say('entry-msg', t('eDate'), true);
+  const before = editedEntry();
+  if (date > H.today() && !(before && before.date === date)) return say('entry-msg', t('eFuture'), true);
+  const file = type === 'payment' ? $('shot-input').files[0] : null;
+  const removeShot = !!id && $('remove-shot').checked;
+  if (type !== 'payment' && before && before.shot && !removeShot) return say('entry-msg', t('eKeepShot'), true);
+  saving = true; $('entry-save').disabled = true;
+  try {
+    let shot = null;
+    if (file) {
+      try { shot = await H.shrink(file); }
+      catch (e) { return say('entry-msg', t('eImage'), true); }
+    }
+    const next = H.ledger.copy();
+    const c = next.customers.find(x => x.phone === phone);
+    if (!c) { H.route(); return; }
+    let entry = c.entries.find(x => x.id === id);
+    if (id && (!entry || JSON.stringify(entry) !== snapshot)) {
+      /* Deleted or changed in another tab: never bring it back or overwrite it. */
+      resetEntryForm(); H.render();
+      return say('entry-msg', t('eEntryChanged'), true);
+    }
+    if (!entry) {
+      next.seq += 1;
+      entry = { id: 'e' + next.seq, seq: next.seq, shot: null };
+      c.entries.push(entry);
+    }
+    Object.assign(entry, { type, paise, date, note });
+    if (shot) entry.shot = shot;
+    else if (removeShot) entry.shot = null;
+    const error = H.ledger.commit(next);
+    if (error) { H.render(); return say('entry-msg', errorKey(error), true); }
+    if (currentPhone === phone) { resetEntryForm(); H.render(); say('entry-msg', t('saved'), false); }
+    else H.render();
+  } finally {
+    saving = false; $('entry-save').disabled = false;
+  }
+});
+form.addEventListener('change', ev => {
+  if (ev.target.id === 'shot-input') {
+    if (ev.target.files.length) { form.elements.type.value = 'payment'; H.readShot(ev.target.files[0]); }
+    else H.clearReading();
+  }
+  if (ev.target.name === 'type') {
+    if (chosenType() !== 'payment') H.clearReading();
+    else if ($('shot-input').files.length) H.readShot($('shot-input').files[0]);
+  }
+  syncEntryForm();
+});
+$('amount').addEventListener('input', H.forgetAutoAmount);
+$('edit-cancel').addEventListener('click', () => { resetEntryForm(); H.render(); });
+
+/* ---------- customers ---------- */
+function checkCustomer(name, phone, ownPhone) {
+  if (!name) return 'eName';
+  if (!H.validPhone(phone)) return 'ePhone';
+  if (phone !== ownPhone && db().customers.some(c => c.phone === phone)) return 'eDup';
+  return null;
+}
+$('customer-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const name = $('cust-name').value.trim(), phone = $('cust-phone').value.trim();
+  const invalid = checkCustomer(name, phone, null);
+  if (invalid) return say('cust-msg', t(invalid), true);
+  const next = H.ledger.copy();
+  next.customers.push({ name, phone, entries: [] });
+  const error = H.ledger.commit(next);
+  if (error) { H.render(); return say('cust-msg', errorKey(error), true); }
+  $('customer-form').reset(); $('search').value = ''; view = 'all';
+  H.render();
+  say('cust-msg', t('custAdded', { name }), false);
+});
+
+function fillCustomerEdit(force) {
+  const c = current();
+  refill('edit-name', c ? c.name : '', force);
+  refill('edit-phone', c ? c.phone : '', force);
+  if (force) $('cust-edit-msg').textContent = '';
+}
+$('cust-edit-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const name = $('edit-name').value.trim(), phone = $('edit-phone').value.trim();
+  const invalid = checkCustomer(name, phone, currentPhone);
+  if (invalid) return say('cust-edit-msg', t(invalid), true);
+  const next = H.ledger.copy();
+  const c = next.customers.find(x => x.phone === currentPhone);
+  if (!c) return H.route();
+  const oldPhone = c.phone, before = H.ledger.raw;
+  Object.assign(c, { name, phone });
+  let error = H.ledger.commit(next);
+  if (!error && phone !== oldPhone) {
+    /* Open store orders must follow the new number, or their credit would start a second customer. */
+    const store = H.shopBox.copy();
+    store.orders.forEach(o => { if ((o.status === 'placed' || o.status === 'accepted') && o.customer.phone === oldPhone) o.customer.phone = phone; });
+    error = H.shopBox.commit(store);
+    if (error) H.ledger.restore(before);
+  }
+  if (error) { H.render(); return say('cust-edit-msg', errorKey(error), true); }
+  currentPhone = phone;
+  markFilled(['edit-name', 'edit-phone']);
+  history.replaceState(null, '', '#c/' + phone);
+  H.render();
+  say('cust-edit-msg', t('saved'), false);
+});
+function deleteCustomer() {
+  const next = H.ledger.copy();
+  next.customers = next.customers.filter(c => c.phone !== currentPhone);
+  const error = H.ledger.commit(next);
+  if (error) { H.render(); return say('cust-edit-msg', errorKey(error), true); }
+  location.hash = '#/admin/ledger';
+}
+
+/* ---------- import, export, undo ---------- */
+let pending = null; /* an import waiting for the second tap */
+function resetPending() {
+  pending = null;
+  $('import-go').textContent = t('importGo');
+  $('import-go').classList.remove('armed-import');
+}
+function ask(signature, message) {
+  pending = signature;
+  $('import-go').textContent = t('importConfirm');
+  $('import-go').classList.add('armed-import');
+  say('import-msg', message, true);
+}
+$('import-box').addEventListener('input', () => { resetPending(); $('import-msg').textContent = ''; });
+$('import-file').addEventListener('change', async () => {
+  const file = $('import-file').files[0];
+  if (!file) return;
+  resetPending();
+  if (!/\.(json|csv|txt)$/i.test(file.name)) { $('import-file').value = ''; return say('import-msg', t('iFileType'), true); }
+  if (file.size > 12e6) { $('import-file').value = ''; return say('import-msg', t('iFileBig'), true); }
+  try { $('import-box').value = await file.text(); say('import-msg', t('fileReady', { name: file.name }), false); }
+  catch (e) { say('import-msg', t('iFileRead'), true); }
+  $('import-file').value = '';
+});
+$('import-go').addEventListener('click', () => {
+  const text = $('import-box').value;
+  let parsed;
+  try { parsed = H.parseImport(text); }
+  catch (e) { resetPending(); return say('import-msg', H.errorText(e) + ' ' + t('nothingChanged'), true); }
+  const replacesStore = parsed.kind === 'backup';
+  const destructive = db().customers.length > 0 || (replacesStore && H.hasStoreData());
+  const signature = text + '|' + H.ledger.raw + '|' + (replacesStore ? H.shopBox.raw : '');
+  let withoutUndo = false;
+  if (destructive) {
+    if (!pending || pending.signature !== signature) {
+      const key = replacesStore ? 'confirmBackup' : parsed.kind === 'csv' ? 'confirmCsv' : 'confirmImport';
+      const linked = replacesStore ? 0 : H.shopBox.data.orders.filter(o => o.posted && o.status === 'delivered').length;
+      return ask({ signature }, t(key, { old: db().customers.length, n: parsed.ledger.customers.length }) + (linked ? ' ' + t('linkedWarn', { n: linked }) : ''));
+    }
+    withoutUndo = !!pending.withoutUndo;
+  }
+  const error = H.replaceData(parsed.ledger, parsed.store || null, { withoutUndo });
+  if (error === 'eNoUndo') return ask({ signature, withoutUndo: true }, t('confirmNoUndo'));
+  resetPending();
+  if (error) return say('import-msg', t(error) + ' ' + t('nothingChanged'), true);
+  const entries = parsed.ledger.customers.reduce((s, c) => s + c.entries.length, 0);
+  $('import-box').value = ''; $('search').value = ''; view = 'all';
+  H.dataReplaced();
+  say('import-msg', t('imported', { c: parsed.ledger.customers.length, e: entries }) +
+    (parsed.droppedShots ? ' ' + t('droppedShots', { n: parsed.droppedShots }) : ''), false);
+  $('import-msg').scrollIntoView({ block: 'center' });
+});
+
+let undoArmed = false;
+$('import-undo').addEventListener('click', () => {
+  const info = H.undoInfo();
+  if (!info) return;
+  if (info.changed && !undoArmed) {
+    undoArmed = true;
+    $('import-undo').textContent = t('undoConfirm');
+    return say('import-msg', t('undoWarn'), true);
+  }
+  undoArmed = false;
+  const error = H.undoImport();
+  $('import-undo').textContent = t('undo');
+  if (error) return say('import-msg', typeof error === 'object' ? t(error.key, error.vars) : t(error), true);
+  H.dataReplaced();
+  say('import-msg', t('undone'), false);
+});
+
+$('export-csv').addEventListener('click', () => {
+  if (!db().customers.length) return say('export-msg', t('nothingToExport'), true);
+  H.downloadCsv('hisaab', H.ledgerCsvRows(db()));
+  say('export-msg', t('downloaded'), false);
+});
+$('export-json').addEventListener('click', () => {
+  H.download('hisaab-backup-' + H.today() + '.json', H.fullBackup(), 'application/json');
+  say('export-msg', t('downloaded'), false);
+});
+
+/* ---------- settings ---------- */
+/* Fills a field, but never over text the person is in the middle of typing. */
+function refill(id, value, force) {
+  const n = $(id);
+  if (force || n.dataset.filled === undefined || n.value === n.dataset.filled) n.value = value;
+  n.dataset.filled = value;
+}
+const markFilled = ids => ids.forEach(id => { $(id).dataset.filled = $(id).value; });
+function fillSettings(force) {
+  refill('shop-name', db().shop, force);
+  refill('upi-id', db().upi, force);
+  refill('shop-phone', H.shopBox.data.settings.phone, force);
+  if (force) $('settings-msg').textContent = '';
+}
+$('settings-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const upi = $('upi-id').value.trim(), phone = $('shop-phone').value.trim();
+  if (upi && !H.validUpi(upi)) return say('settings-msg', t('eUpi'), true);
+  if (phone && !H.validPhone(phone)) return say('settings-msg', t('ePhone'), true);
+  const before = H.ledger.raw;
+  const next = H.ledger.copy();
+  next.shop = $('shop-name').value.trim(); next.upi = upi;
+  let error = H.ledger.commit(next);
+  if (!error && phone !== H.shopBox.data.settings.phone) {
+    const store = H.shopBox.copy();
+    store.settings.phone = phone;
+    error = H.shopBox.commit(store);
+    if (error) H.ledger.restore(before);
+  }
+  if (error) { H.render(); return say('settings-msg', t(error), true); }
+  H.render();
+  markFilled(['shop-name', 'upi-id', 'shop-phone']);
+  say('settings-msg', t('saved'), false);
+});
+
+$('search').addEventListener('input', renderHome);
+$('tab-all').addEventListener('click', () => { view = 'all'; renderHome(); });
+$('tab-overdue').addEventListener('click', () => { view = 'overdue'; renderHome(); });
+$('viewer-close').addEventListener('click', H.closeViewer);
+$('viewer').addEventListener('click', ev => { if (ev.target === $('viewer')) H.closeViewer(); });
+document.addEventListener('keydown', e => {
+  if ($('viewer').hidden) return;
+  if (e.key === 'Escape') H.closeViewer();
+  if (e.key === 'Tab') { e.preventDefault(); $('viewer-close').focus(); }
+});
+
+H.ledgerUI = {
+  /* phone is null for the customer list */
+  show(phone) {
+    if (phone !== currentPhone) {
+      currentPhone = phone;
+      resetEntryForm();
+      $('cust-edit-box').open = false;
+      fillCustomerEdit(true);
+    }
+    resetPending();
+    undoArmed = false;
+  },
+  render() {
+    $('total-outstanding').textContent = money(H.totalDue());
+    const advances = db().customers.reduce((s, c) => s + Math.min(0, balanceOf(c)), 0);
+    $('advance-note').textContent = advances ? t('netAdvance', { amt: money(-advances) }) : '';
+    $('import-undo').textContent = t(undoArmed ? 'undoConfirm' : 'undo');
+    $('import-go').textContent = t(pending ? 'importConfirm' : 'importGo');
+    const onCustomer = !!current();
+    $('home').hidden = onCustomer;
+    $('customer').hidden = !onCustomer;
+    if (onCustomer) { $('list').replaceChildren(); renderCustomer(); }
+    else {
+      currentPhone = null;
+      $('cust-head').replaceChildren(); $('cust-head').removeAttribute('data-customer'); $('entries').replaceChildren();
+      renderHome();
+    }
+  },
+  /* Called after import, undo, demo load, or a change made in another tab. */
+  refreshForms() {
+    resetPending();
+    undoArmed = false;
+    fillSettings();
+    fillCustomerEdit();
+    if (editingId) {
+      const e = editedEntry();
+      if (!e || JSON.stringify(e) !== editingSnapshot) { resetEntryForm(); say('entry-msg', t('eEntryChanged'), true); }
+    }
+  },
+  languageChanged() {
+    resetPending();
+    $('ocr-status').textContent = ''; $('ocr-choices').replaceChildren();
+  }
+};
+resetEntryForm();
+fillSettings(true);
+})();
