@@ -261,6 +261,45 @@ function parseShopJson(raw) {
   return { ledger: next, droppedShots };
 }
 
+/* ---------- reading dates typed or saved by a spreadsheet ---------- */
+const MONTHS = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+  aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12 };
+const TIME = '(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?Z?)?';
+const two = n => String(n).padStart(2, '0');
+/* Returns {date: 'YYYY-MM-DD', how, ambiguous} or throws an AppError that says what is wrong.
+   Day always comes first in numeric forms (31/12/2026), as is usual in India. */
+H.parseDateCell = raw => {
+  const value = String(raw ?? '').replace(/^[\s\u00a0'\u2019]+|[\s\u00a0]+$/g, '');
+  if (!value) throw new AppError('iCsvDateMissing');
+  const shown = value.length > 30 ? value.slice(0, 30) + '…' : value;
+  const make = (y, m, d, how, ambiguous = false) => {
+    const date = y + '-' + two(m) + '-' + two(d);
+    if (!H.validDate(date)) throw new AppError('iCsvDateNone', { value: shown });
+    return { date, how, ambiguous };
+  };
+  let m = new RegExp('^(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})' + TIME + '$').exec(value);
+  if (m) return make(+m[1], +m[2], +m[3], 'iso');
+  m = new RegExp('^(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{4})' + TIME + '$').exec(value);
+  if (m) {
+    const a = +m[1], b = +m[2];
+    if (b > 12 && a <= 12) throw new AppError('iCsvDateMonthFirst', { value: shown });
+    return make(+m[3], b, a, 'dmy', a <= 12 && b <= 12 && a !== b);
+  }
+  if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2}$/.test(value)) throw new AppError('iCsvDateYear', { value: shown });
+  m = /^(\d{1,2})[-/. ]+([A-Za-z]{3,9})\.?[-/. ,]+(\d{4}|\d{2})$/.exec(value);
+  if (m && MONTHS[m[2].toLowerCase()]) return make(m[3].length === 2 ? 2000 + +m[3] : +m[3], MONTHS[m[2].toLowerCase()], +m[1], 'name');
+  m = /^(\d{5})(?:\.\d+)?$/.exec(value);
+  if (m) {
+    const serial = +m[1];
+    if (serial < 36526 || serial > 73050) throw new AppError('iCsvDateSerial', { value: shown });
+    const date = new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10);
+    return { date, how: 'serial', ambiguous: false };
+  }
+  throw new AppError('iCsvDate', { value: shown });
+};
+/* "₹1200", "Rs. 1200" and "INR 1200" are common in edited sheets. */
+H.cleanMoney = s => String(s).trim().replace(/^(-?)\s*(?:₹|Rs\.?|INR)\s*/i, '$1');
+
 /* ---------- CSV ---------- */
 H.csvCell = value => {
   let s = String(value);
@@ -268,7 +307,14 @@ H.csvCell = value => {
   return '"' + s.replace(/"/g, '""') + '"';
 };
 H.toCsv = rows => '﻿' + rows.map(r => r.map(H.csvCell).join(',')).join('\r\n');
-H.parseCsv = text => {
+/* Excel in some regions saves with ; or tab instead of a comma. Use whichever the header row uses most. */
+H.csvDelimiter = text => {
+  const first = String(text).replace(/^\ufeff/, '').split(/\r?\n/)[0] || '';
+  let best = ',', most = 0;
+  for (const d of [',', ';', '\t']) { const n = first.split(d).length - 1; if (n > most) { most = n; best = d; } }
+  return best;
+};
+H.parseCsv = (text, delim = ',') => {
   const rows = [];
   let row = [], cell = '', quoted = false, closed = false, line = 1, openedAt = 1;
   const endCell = () => { row.push(cell.replace(/^'(?=[=+\-@\t\r])/, '')); cell = ''; closed = false; };
@@ -279,7 +325,7 @@ H.parseCsv = text => {
     if (quoted) {
       if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else { quoted = false; closed = true; } }
       else { if (ch === '\n') line++; cell += ch; }
-    } else if (ch === ',') endCell();
+    } else if (ch === delim) endCell();
     else if (ch === '\n' || ch === '\r') { if (ch === '\r' && s[i + 1] === '\n') i++; endRow(); line++; openedAt = line; }
     else if (closed) throw new AppError('iCsvQuote', { n: line });
     else if (ch === '"' && cell === '') quoted = true;
@@ -291,7 +337,7 @@ H.parseCsv = text => {
 };
 /* Returns each data row as an object keyed by lower-case column name. */
 H.csvTable = (text, required) => {
-  const rows = H.parseCsv(text);
+  const rows = H.parseCsv(text, H.csvDelimiter(text));
   if (!rows.length) throw new AppError('iCsvEmpty');
   const head = rows[0].cells.map(h => h.trim().toLowerCase());
   const missing = required.filter(h => !head.includes(h.toLowerCase()));
@@ -315,21 +361,31 @@ H.ledgerCsvRows = db => {
 
 function parseLedgerCsv(text, current) {
   const table = H.csvTable(text, ['Name', 'Phone', 'Date', 'Type', 'Amount']);
-  const byPhone = new Map(), entries = [], stated = new Map();
+  const byPhone = new Map(), entries = [], stated = new Map(), pairs = [];
+  let converted = 0, check = false;
   table.forEach(r => {
     const n = r.line, name = r.get('Name'), phone = H.normalisePhone(r.get('Phone'));
     if (!name) throw new AppError('iCsvName', { n });
+    if (!phone && /^\d(\.\d+)?E\+\d+$/i.test(r.get('Phone'))) throw new AppError('iCsvPhoneSci', { n, value: r.get('Phone') });
     if (!phone) throw new AppError('iCsvPhone', { n });
     let c = byPhone.get(phone);
     if (!c) { c = { name, phone, entries: [] }; byPhone.set(phone, c); }
     else if (c.name !== name) throw new AppError('iCsvTwoNames', { n, phone });
     if (r.get('Customer balance') !== '') stated.set(phone, { n, value: r.get('Customer balance') });
-    const [date, kind, amount] = [r.get('Date'), r.get('Type').toLowerCase(), r.get('Amount')];
-    if (!date && !kind && !amount) return;
-    const type = TYPES[kind], paise = H.parseAmount(amount);
+    const [rawDate, kind, amount] = [r.get('Date'), r.get('Type').toLowerCase(), r.get('Amount')];
+    if (!rawDate && !kind && !amount) return;
+    const type = TYPES[kind], paise = H.parseAmount(H.cleanMoney(amount));
     if (!type) throw new AppError('iCsvType', { n });
     if (paise === null) throw new AppError('iCsvAmount', { n });
-    if (!H.validDate(date)) throw new AppError('iCsvDate', { n });
+    let read;
+    try { read = H.parseDateCell(rawDate); }
+    catch (e) { if (e instanceof AppError) throw new AppError(e.key, { ...e.vars, n }); throw e; }
+    const date = read.date;
+    if (rawDate.trim() !== date) {
+      converted += 1;
+      if (read.ambiguous || read.how === 'serial') check = true;
+      if (!pairs.some(p => p.from === rawDate.trim()) && pairs.length < 3) pairs.push({ from: rawDate.trim(), to: date });
+    }
     entries.push([c, { type, paise, date, note: r.get('Note'), shot: null }]);
   });
   let seq = 0;
@@ -340,17 +396,17 @@ function parseLedgerCsv(text, current) {
     const s = stated.get(c.phone);
     if (!s) return;
     const sign = s.value.startsWith('-') ? -1 : 1;
-    const paise = toPaise(s.value.replace(/^-/, ''));
+    const paise = toPaise(H.cleanMoney(s.value).replace(/^-/, ''));
     if (paise === null || sign * paise !== H.balanceOf(c)) throw new AppError('iCsvBalance', { n: s.n, name: c.name });
   });
-  return { ledger, droppedShots: 0 };
+  return { ledger, droppedShots: 0, dateNotes: { count: converted, pairs, check } };
 }
 
 /* Accepts a full backup, a shop JSON, or a ledger CSV. Throws AppError. */
 H.parseImport = text => {
   const body = String(text).replace(/^﻿/, '').trim();
   if (!body) throw new AppError('iNothing');
-  if (/^"?name"?\s*,/i.test(body)) return { kind: 'csv', ...parseLedgerCsv(body, H.ledger.data) };
+  if (/^"?name"?\s*[,;\t]/i.test(body)) return { kind: 'csv', ...parseLedgerCsv(body, H.ledger.data) };
   if (!/^[[{]/.test(body)) throw new AppError('iUnknownFormat');
   const raw = parseJson(body);
   if (isObject(raw) && raw.format === 'hisaab-backup') {

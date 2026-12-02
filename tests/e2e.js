@@ -322,7 +322,7 @@ test('Ledger CSV round trip keeps balances, order and tricky notes', async s => 
 test('Invalid ledger CSV files give row-level errors and change nothing', async s => {
   await s.demo(); const before = await s.raw(), H = 'Name,Phone,Date,Type,Amount,Note,Customer balance\n';
   const cases = [['Name,Phone\nA,9000000001', 'missing these columns'], [H, 'no data rows'], [H + 'A,123,2026-01-01,credit,5,,', 'line 2: the phone'],
-    [H + ',9000000001,2026-01-01,credit,5,,', 'name is missing'], [H + 'A,9000000001,01/01/2026,credit,5,,', 'date must'],
+    [H + ',9000000001,2026-01-01,credit,5,,', 'name is missing'], [H + 'A,9000000001,soon,credit,5,,', 'not a date I can read'],
     [H + 'A,9000000001,2026-01-01,gift,5,,', 'type must'], [H + 'A,9000000001,2026-01-01,credit,0,,', 'amount above 0'],
     [H + 'A,9000000001,2026-01-01,credit,5', 'number of columns'], [H + 'A,9000000001,2026-01-01,credit,5,"open,', 'quotation'],
     [H + 'A,9000000001,2026-01-01,credit,5,,\nB,9000000001,2026-01-01,credit,5,,', 'two different names'], [H + 'A,9000000001,2026-01-01,credit,5,,9.00', 'does not match']];
@@ -417,13 +417,13 @@ test('Homepage has hero, 2 banners, 7 categories and products with working image
 });
 test('Empty storefront shows an empty state and demo button', async s => { await s.go('#/shop/products'); has(await s.text('#grid-empty'), 'No products yet'); assert.ok(await s.p.isVisible('#load-demo')); });
 test('Search (live, Hindi/Telugu names), category filters, no-match and clear', async s => {
-  await s.demo(); await s.go('#/shop/products'); const n = () => s.p.locator('#product-grid [data-product]').count();
+  await s.demo(); await s.go('#/shop/products'); const n = () => s.p.locator('#product-grid [data-product]').count(); const step = async (label, want) => eq(await n(), want, label + ' url=' + s.p.url() + ' search=' + await s.p.inputValue('#shop-search'));
   eq(await n(), 24); await s.p.fill('#shop-search', 'oil'); eq(await n(), 2);
-  await s.p.fill('#shop-search', 'चावल'); eq(await n(), 1); await s.p.fill('#shop-search', 'పాలు'); eq(await n(), 1);
+  await s.p.fill('#shop-search', 'चावल'); await step('hindi', 1); await s.p.fill('#shop-search', 'పాలు'); await step('telugu', 1);
   await s.p.fill('#shop-search', 'qqq'); has(await s.text('#grid-empty'), 'No products match'); await s.p.click('#clear-filters'); eq(await n(), 24);
   const expected = { staples: 4, oils: 3, spices: 3, dairy: 3, produce: 5, snacks: 3, household: 3 };
-  for (const [id, count] of Object.entries(expected)) { await s.p.click(`.chips a[href="#/shop/products/${id}"]`); await s.p.waitForFunction(c => document.querySelectorAll('#product-grid [data-product]').length === c, count); }
-  await s.p.fill('#shop-search', 'bar'); eq(await n(), 1);
+  for (const [id, count] of Object.entries(expected)) { await s.p.click(`.chips a[href="#/shop/products/${id}"]`); await s.p.waitForFunction(([i, c]) => document.querySelector(`.chips a[aria-current="true"][href$="/${i}"]`) && document.querySelectorAll('#product-grid [data-product]').length === c, [id, count]); }
+  await s.p.fill('#shop-search', 'bar'); await step('bar in household', 1);
 });
 test('Home search button: empty shows a message; a term opens results', async s => {
   await s.demo(); await s.p.click('.searchbar button'); has(await s.text('#page-msg'), 'Type something');
@@ -600,6 +600,86 @@ test('Order page explains when no shop WhatsApp number is set, and shows the but
   await s.go('#/admin/ledger'); await s.p.click('#settings-box summary'); await s.p.fill('#shop-phone', '9000000100'); await s.p.click('#settings-save');
   await s.go('#/shop/orders'); await s.p.click('.order-list a.open'); await s.p.waitForSelector('#send-order'); eq(await s.p.locator('#no-shop-phone').count(), 0);
 });
+group('Module 1: CSV dates');
+const CSVH = 'Name,Phone,Date,Type,Amount,Note,Customer balance\n';
+const csvOne = d => CSVH + `A,9000000001,${d},credit,5,,`;
+const readDate = (s, d) => s.p.evaluate(v => { try { const r = window.H.parseDateCell(v); return r.date + (r.ambiguous ? '?' : ''); } catch (e) { return e.key; } }, d);
+test('Every supported date format is read as the right day', async s => {
+  await s.go();
+  const cases = { '2026-12-01': '2026-12-01', '2026-1-5': '2026-01-05', '2026/12/01': '2026-12-01', '2026-12-01 00:00:00': '2026-12-01', '2026-12-01T10:30:00Z': '2026-12-01',
+    '25/12/2026': '2026-12-25', '25-12-2026': '2026-12-25', '25.12.2026': '2026-12-25', '1/12/2026 00:00': '2026-12-01?', '31-01-2026': '2026-01-31',
+    '01/12/2026': '2026-12-01?', '3/4/2026': '2026-04-03?', '11/11/2026': '2026-11-11', '1 Dec 2026': '2026-12-01', '01-Dec-2026': '2026-12-01', '1-Dec-26': '2026-12-01',
+    '15 September 2026': '2026-09-15', '29-Feb-2028': '2028-02-29', '46357': '2026-12-01', '36526': '2000-01-01', '73050': '2099-12-31', "'2026-12-01": '2026-12-01', '  25/12/2026  ': '2026-12-25' };
+  for (const [input, expected] of Object.entries(cases)) eq(await readDate(s, input), expected, `"${input}"`);
+});
+test('Excel serial 46357 is exactly 1 December 2026 (checked against known dates)', async s => {
+  await s.go(); eq(await readDate(s, '45658'), '2025-01-01'); eq(await readDate(s, '46023'), '2026-01-01'); eq(await readDate(s, '46357'), '2026-12-01');
+});
+test('Impossible, month-first, 2-digit-year and unreadable dates are refused with the right reason', async s => {
+  await s.go();
+  const cases = { '': 'iCsvDateMissing', '31/02/2026': 'iCsvDateNone', '2026-02-30': 'iCsvDateNone', '29-02-2026': 'iCsvDateNone', '31/04/2026': 'iCsvDateNone', '13/13/2026': 'iCsvDateNone',
+    '12/31/2026': 'iCsvDateMonthFirst', '5/25/2026': 'iCsvDateMonthFirst', '1-12-26': 'iCsvDateYear', '25/12/26': 'iCsvDateYear', '12345': 'iCsvDateSerial', '73051': 'iCsvDateSerial', '36525': 'iCsvDateSerial', '99999': 'iCsvDateSerial',
+    '20261201': 'iCsvDate', 'soon': 'iCsvDate', '1 Foo 2026': 'iCsvDate', '2026-13-01': 'iCsvDateNone', '1/1': 'iCsvDate' };
+  for (const [input, expected] of Object.entries(cases)) eq(await readDate(s, input), expected, `"${input}"`);
+});
+test('A bad date gives a row-specific message naming the line, column and value, and changes nothing', async s => {
+  await s.demo(); const before = await s.raw();
+  const body = CSVH + 'A,9000000001,01/12/2026,credit,5,,\nA,9000000001,2026-12-01,credit,5,,\nA,9000000001,31/02/2026,credit,5,,';
+  const m = await s.import(body); has(m, 'CSV line 4'); has(m, 'Date'); has(m, '31/02/2026'); has(m, 'not a real calendar date'); has(m, 'Nothing was changed'); eq(await s.raw(), before);
+  has(await s.import(csvOne('12/31/2026')), 'Write the day first'); has(await s.import(csvOne('')), 'the date is empty'); has(await s.import(csvOne('1-12-26')), '2-digit year'); eq(await s.raw(), before);
+});
+test('The downloaded template still imports unchanged: dates stay in YYYY-MM-DD', async s => {
+  await s.demo(); await s.go('#/admin/ledger'); const first = await s.download('#export-csv');
+  assert.ok(/"\d{4}-\d{2}-\d{2}"/.test(first.body)); await s.p.fill('#import-box', first.body); await s.twice('#import-go');
+  eq(await s.text('#total-outstanding'), '₹11,820'); eq((await s.download('#export-csv')).body, first.body); assert.ok(!(await s.text('#import-msg')).includes('converted'));
+});
+test('A file edited and re-saved in Excel (dates changed to DD/MM/YYYY) imports to the same days, only after a check', async s => {
+  await s.demo(); await s.go('#/admin/ledger'); const original = await s.download('#export-csv');
+  const edited = original.body.replace(/"(\d{4})-(\d{2})-(\d{2})"/g, (m, y, mo, d) => `"${d}/${mo}/${y}"`);
+  assert.notStrictEqual(edited, original.body); await s.p.fill('#import-box', edited); await s.p.click('#import-go');
+  has(await s.text('#import-msg'), 'Some could mean two different days'); has(await s.text('#import-msg'), 'dates were converted'); has(await s.text('#import-msg'), '→');
+  eq(await s.p.textContent('#import-go'), 'Yes, replace the data'); eq((await s.ledger()).customers.length, 6);
+  await s.p.click('#import-go'); has(await s.text('#import-msg'), 'Imported 6 customers'); eq(await s.text('#total-outstanding'), '₹11,820');
+  eq((await s.download('#export-csv')).body, original.body);
+});
+test('On an empty app, ambiguous dates and Excel serials still need a second tap; clear dates do not', async s => {
+  await s.go('#/admin/ledger'); await s.p.fill('#import-box', csvOne('03/04/2026')); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'need your check'); eq(await s.ledger(), null);
+  await s.p.click('#import-go'); eq((await s.ledger()).customers[0].entries[0].date, '2026-04-03');
+  const b = await session(); await b.go('#/admin/ledger'); await b.p.fill('#import-box', csvOne('46357')); await b.p.click('#import-go'); has(await b.text('#import-msg'), '46357 →'); eq(await b.ledger(), null);
+  await b.p.click('#import-go'); eq((await b.ledger()).customers[0].entries[0].date, '2026-12-01'); await b.ctx.close();
+  const c = await session(); await c.go('#/admin/ledger'); await c.p.fill('#import-box', csvOne('25/12/2026')); await c.p.click('#import-go'); eq((await c.ledger()).customers[0].entries[0].date, '2026-12-25'); has(await c.text('#import-msg'), 'Imported 1'); await c.ctx.close();
+});
+test('Changing the text after the check restarts the check (no stale confirmation)', async s => {
+  await s.go('#/admin/ledger'); await s.p.fill('#import-box', csvOne('03/04/2026')); await s.p.click('#import-go');
+  await s.p.fill('#import-box', csvOne('04/03/2026')); await s.p.click('#import-go'); eq(await s.ledger(), null); has(await s.text('#import-msg'), 'need your check');
+});
+test('Day and month are never swapped: 03/04/2026 is 3 April, 31/12/2026 is 31 December', async s => {
+  await s.import(CSVH + 'A,9000000001,03/04/2026,credit,5,,\nA,9000000001,31/12/2026,payment,2,,\nA,9000000001,2026-01-02,credit,1,,'); await s.p.click('#import-go');
+  assert.deepStrictEqual((await s.ledger()).customers[0].entries.map(e => e.date).sort(), ['2026-01-02', '2026-04-03', '2026-12-31']);
+});
+test('Other edit damage: semicolon files, ₹ amounts and Excel-shortened phone numbers', async s => {
+  await s.go('#/admin/ledger'); const semi = CSVH.replace(/,/g, ';') + 'A;9000000001;25-12-2026;credit;₹1200.50;note, with comma;';
+  await s.p.fill('#import-box', semi); await s.p.click('#import-go'); eq((await s.ledger()).customers[0].entries[0].paise, 120050);
+  has(await s.import(CSVH + 'A,9.00E+09,2026-12-01,credit,5,,'), 'Format the Phone column as Text');
+  await s.import(CSVH + 'A,9000000001,2026-12-01,credit,Rs. 5,,'); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'Imported'); eq((await s.ledger()).customers[0].entries[0].paise, 500);
+});
+test('Product CSV also accepts semicolon files', async s => {
+  await s.go('#/admin/products'); await s.p.click('#csv-card summary'); await s.p.fill('#products-csv', 'Name;Category;Unit;Price;Stock\nGur;staples;1 kg;80;3'); await s.p.click('#products-csv-go');
+  eq((await s.store()).products[0].paise, 8000);
+});
+test('Date errors and the check message appear in Hindi and Telugu', async s => {
+  await s.go('#/admin/ledger'); await s.p.selectOption('#lang', 'hi'); let m = await s.import(csvOne('31/02/2026')); has(m, 'पंक्ति 2'); has(m, '31/02/2026'); assert.ok(/[ऀ-ॿ]/.test(m));
+  await s.p.selectOption('#lang', 'te'); m = await s.import(csvOne('12/31/2026')); has(m, 'వరుస 2'); assert.ok(/[ఀ-౿]/.test(m));
+  await s.p.fill('#import-box', csvOne('03/04/2026')); await s.p.click('#import-go'); assert.ok(/[ఀ-౿]/.test(await s.text('#import-msg')));
+});
+test('Shopkeeper + customer after a date-edited import: imported customer can order and credit lands on the same ledger', async s => {
+  await s.demo(); await s.import(CSVH + 'Asha Rao,9000000201,05/11/2026,credit,500,Rice,\nAsha Rao,9000000201,10-11-2026,payment,200,Cash,'); await s.p.click('#import-go'); await s.p.click('#import-go');
+  await s.p.evaluate(() => { const n = window.H.shopBox.copy(); n.products = [{ id: 'p1', name: 'Rice', category: 'staples', unit: '1 kg', paise: 5000, stock: 9, low: 2, art: 'packet', color: '#d9b26f', photo: null }]; n.orders = []; n.seq = 0; window.H.shopBox.commit(n); });
+  await addToCart(s, 'p1', 2); await checkoutWith(s, { name: 'Asha Rao', phone: '9000000201', pay: 'credit' }); await s.p.waitForSelector('.success');
+  const id = (await s.store()).orders[0].id; await s.go('#/admin/orders'); await s.twice(`[data-deliver="${id}"]`);
+  const db = await s.ledger(); eq(db.customers.length, 1); eq(db.customers[0].entries.length, 3); await s.go('#c/9000000201'); eq(await bal(s), '₹400');
+});
+
 group('Regression: bugs found by independent review');
 test('Saving a product edit does not overwrite stock changed meanwhile (same tab and other tab)', async s => {
   await s.demo(); await s.go('#/admin/products');

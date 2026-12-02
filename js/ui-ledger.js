@@ -265,12 +265,18 @@ function resetPending() {
   $('import-go').textContent = t('importGo');
   $('import-go').classList.remove('armed-import');
 }
-function ask(signature, message) {
+function ask(signature, message, label = 'importConfirm') {
   pending = signature;
-  $('import-go').textContent = t('importConfirm');
+  $('import-go').textContent = t(label);
   $('import-go').classList.add('armed-import');
   say('import-msg', message, true);
 }
+/* Tells the person, in words, which dates were converted and how they were read. */
+const dateText = p => {
+  const d = p.dateNotes;
+  if (!d || !d.count) return '';
+  return t('dateRead', { n: d.count, ex: d.pairs.map(x => x.from + ' → ' + H.niceDate(x.to)).join('; ') });
+};
 $('import-box').addEventListener('input', () => { resetPending(); $('import-msg').textContent = ''; });
 $('import-file').addEventListener('change', async () => {
   const file = $('import-file').files[0];
@@ -291,11 +297,15 @@ $('import-go').addEventListener('click', () => {
   const destructive = db().customers.length > 0 || (replacesStore && H.hasStoreData());
   const signature = text + '|' + H.ledger.raw + '|' + (replacesStore ? H.shopBox.raw : '');
   let withoutUndo = false;
-  if (destructive) {
+  /* Dates that could mean two different days are never accepted without a second tap. */
+  const checkDates = !!(parsed.dateNotes && parsed.dateNotes.check);
+  if (destructive || checkDates) {
     if (!pending || pending.signature !== signature) {
       const key = replacesStore ? 'confirmBackup' : parsed.kind === 'csv' ? 'confirmCsv' : 'confirmImport';
       const linked = replacesStore ? 0 : H.shopBox.data.orders.filter(o => o.posted && o.status === 'delivered').length;
-      return ask({ signature }, t(key, { old: db().customers.length, n: parsed.ledger.customers.length }) + (linked ? ' ' + t('linkedWarn', { n: linked }) : ''));
+      const base = destructive ? t(key, { old: db().customers.length, n: parsed.ledger.customers.length }) : t('confirmDates');
+      return ask({ signature }, base + (checkDates ? ' ' + t('confirmDatesMore') : '') + (dateText(parsed) ? ' ' + dateText(parsed) : '') +
+        (linked ? ' ' + t('linkedWarn', { n: linked }) : ''), destructive ? 'importConfirm' : 'importConfirmDates');
     }
     withoutUndo = !!pending.withoutUndo;
   }
@@ -307,7 +317,7 @@ $('import-go').addEventListener('click', () => {
   $('import-box').value = ''; $('search').value = ''; view = 'all';
   H.dataReplaced();
   say('import-msg', t('imported', { c: parsed.ledger.customers.length, e: entries }) +
-    (parsed.droppedShots ? ' ' + t('droppedShots', { n: parsed.droppedShots }) : ''), false);
+    (parsed.droppedShots ? ' ' + t('droppedShots', { n: parsed.droppedShots }) : '') + (dateText(parsed) ? ' ' + dateText(parsed) : ''), false);
   $('import-msg').scrollIntoView({ block: 'center' });
 });
 

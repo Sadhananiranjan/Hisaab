@@ -1,189 +1,192 @@
 # Hisaab test report
 
-Run with `node tests/e2e.js` (Playwright + Chromium). Every test starts in a fresh browser session. Result file: `tests/results.json`.
+Run with `node tests/e2e.js` (Playwright + Chromium). Every test starts in a fresh browser session; the default window is 375px wide. Raw results: `tests/results.json`.
 
-**Total: 103 tests, 103 PASS, 0 FAIL.**
+**Latest run (after Module 1): 116 tests. 116 PASS, 0 FAIL.**
 
-Default viewport is 375px wide. Layout tests also run at 320, 768 and 1280px and in dark mode.
+## Failed tests
+
+None in the latest run.
+
+## Module log
+
+### Module 1: CSV dates
+- **Cause found:** the CSV import accepted only `2026-12-01`. Dates saved again by Excel (`01/12/2026`, `01-Dec-26`, `46357`) were all rejected.
+- **Change:** `H.parseDateCell` in `js/core.js` reads YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY, `1 Dec 2026`, `1-Dec-26` and Excel date numbers (2000 to 2099). Day always comes first. The download format is unchanged.
+- **Never silent:** any date that was converted is listed with examples. Dates that could mean two days (like 03/04/2026) and Excel numbers need a second tap before import, even on an empty app.
+- **Also fixed while there:** `;` and tab separated files, `₹` and `Rs.` in amounts, phone numbers Excel shortened to `9E+09`.
+- **Failures seen while building (all fixed):** a real bug in my code (Excel number limit allowed the year 2100); five mistakes in my own new tests (wrong expected day for 46357, wrong confirmation wording, a missing second tap, and a test that typed before the page had finished switching category).
+- **Checked the tests catch the problem:** run against the code from before Module 1, 8 of the new tests fail; the original-template test passes on both.
+- **Unexplained once:** a search test failed in one full run, later traced to the test race above (a wait that finished on the previous category). It passed 6 of 6 afterwards.
+- Screenshots: `docs/screenshots/module-1/`.
 
 
-## Original: customers and search
+## Passed tests
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Empty app shows a meaningful empty state | PASS |
-| 2 | Blank name, bad phone and duplicate phone show messages and change nothing | PASS |
-| 3 | Search by name and phone, with a no-match message | PASS |
-| 4 | Overdue filter lists debtors only, longest first; All restores | PASS |
-| 5 | Overdue count restarts after the balance has been cleared | PASS |
-| 6 | Overdue same-day payment and new credit do not depend on typing order | PASS |
-| 7 | Edit customer: validation, duplicate check, new phone keeps entries | PASS |
-| 8 | Delete customer needs two taps and updates the total | PASS |
 
-## Original: ledger calculations
+### Original: customers and search (8)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Empty and invalid amounts, empty and future dates are rejected with messages | PASS |
-| 2 | Indian and international comma grouping are accepted | PASS |
-| 3 | Paise arithmetic is exact (0.10 + 0.20 - 0.30 = 0) | PASS |
-| 4 | Balance and total stay correct after add, edit, cancel and two-tap delete | PASS |
-| 5 | An advance shows as negative and the total says it is net of advances | PASS |
-| 6 | An entry deleted in another tab is not brought back by an open edit | PASS |
-| 7 | A save based on out-of-date data is refused, not overwritten | PASS |
-| 8 | A failed save (full storage) shows a message and leaves balances unchanged | PASS |
+1. Empty app shows a meaningful empty state
+2. Blank name, bad phone and duplicate phone show messages and change nothing
+3. Search by name and phone, with a no-match message
+4. Overdue filter lists debtors only, longest first; All restores
+5. Overdue count restarts after the balance has been cleared
+6. Overdue same-day payment and new credit do not depend on typing order
+7. Edit customer: validation, duplicate check, new phone keeps entries
+8. Delete customer needs two taps and updates the total
 
-## Original: WhatsApp and UPI
+### Original: ledger calculations (8)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Every reminder link has the right phone, name, amount and UPI amount | PASS |
-| 2 | Reminder opens a new tab at the wa.me address (WhatsApp itself is stubbed) | PASS |
-| 3 | Reminder updates after a new entry; advance wording has no UPI link | PASS |
-| 4 | Opening Settings never overwrites what is being typed, even after a cart change elsewhere | PASS |
-| 5 | Shop settings: invalid UPI and shop phone rejected; valid values saved | PASS |
+1. Empty and invalid amounts, empty and future dates are rejected with messages
+2. Indian and international comma grouping are accepted
+3. Paise arithmetic is exact (0.10 + 0.20 - 0.30 = 0)
+4. Balance and total stay correct after add, edit, cancel and two-tap delete
+5. An advance shows as negative and the total says it is net of advances
+6. An entry deleted in another tab is not brought back by an open edit
+7. A save based on out-of-date data is refused, not overwritten
+8. A failed save (full storage) shows a message and leaves balances unchanged
 
-## Original: payment screenshots
+### Original: WhatsApp and UPI (5)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Upload, thumbnail, viewer, reload retention | PASS |
-| 2 | Viewer closes with Close, Escape, backdrop and Back navigation | PASS |
-| 3 | Editing keeps a screenshot; switching to credit cannot drop it silently | PASS |
-| 4 | A file that is not a picture shows an error and saves nothing | PASS |
-| 5 | Amount reading: offline falls back to typing | PASS |
-| 6 | Amount reading: result fills the field (text reader SIMULATED) | PASS |
+1. Every reminder link has the right phone, name, amount and UPI amount
+2. Reminder opens a new tab at the wa.me address (WhatsApp itself is stubbed)
+3. Reminder updates after a new entry; advance wording has no UPI link
+4. Opening Settings never overwrites what is being typed, even after a cart change elsewhere
+5. Shop settings: invalid UPI and shop phone rejected; valid values saved
 
-## Original: JSON import and undo
+### Original: payment screenshots (6)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Invalid JSON and invalid records show specific errors and change nothing | PASS |
-| 2 | Import needs confirmation when it replaces data; undo restores it exactly | PASS |
-| 3 | Undo warns before discarding changes made after the import | PASS |
-| 4 | If the undo copy cannot be saved, nothing is replaced without a second consent | PASS |
-| 5 | Settings-only data can be undone after an import | PASS |
-| 6 | Open settings panel refreshes after import and cannot overwrite the new name | PASS |
-| 7 | Flat lists, aliases and the raw saved (paise) format all import | PASS |
-| 8 | JSON file chooser loads and imports; a wrong file type is rejected | PASS |
-| 9 | Imported text is shown as text, never run as HTML | PASS |
+1. Upload, thumbnail, viewer, reload retention
+2. Viewer closes with Close, Escape, backdrop and Back navigation
+3. Editing keeps a screenshot; switching to credit cannot drop it silently
+4. A file that is not a picture shows an error and saves nothing
+5. Amount reading: offline falls back to typing
+6. Amount reading: result fills the field (text reader SIMULATED)
 
-## CSV export and import
+### Original: JSON import and undo (9)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Ledger CSV downloads with original columns and correct rows | PASS |
-| 2 | Ledger CSV round trip keeps balances, order and tricky notes | PASS |
-| 3 | Invalid ledger CSV files give row-level errors and change nothing | PASS |
-| 4 | Product CSV: bad rows change nothing; good file adds and updates after confirmation | PASS |
-| 5 | Product CSV file chooser works and rejects other file types | PASS |
-| 6 | All report downloads produce the expected data | PASS |
-| 7 | Empty reports show a message instead of an empty file | PASS |
-| 8 | Full backup restores ledger, screenshots, products and orders into a fresh session | PASS |
+1. Invalid JSON and invalid records show specific errors and change nothing
+2. Import needs confirmation when it replaces data; undo restores it exactly
+3. Undo warns before discarding changes made after the import
+4. If the undo copy cannot be saved, nothing is replaced without a second consent
+5. Settings-only data can be undone after an import
+6. Open settings panel refreshes after import and cannot overwrite the new name
+7. Flat lists, aliases and the raw saved (paise) format all import
+8. JSON file chooser loads and imports; a wrong file type is rejected
+9. Imported text is shown as text, never run as HTML
 
-## Demo data and persistence
+### CSV export and import (8)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Fresh session loads the demo: ₹11,820 total, Ravi ₹670 | PASS |
-| 2 | Demo cannot be loaded over existing records | PASS |
-| 3 | Data, cart and language survive reload and reopening the page | PASS |
-| 4 | Data written by the ORIGINAL app opens unchanged in the new app | PASS |
-| 5 | An undo copy made by the original app still works (with a warning) | PASS |
-| 6 | Damaged saved data: warning, no overwrite, raw download | PASS |
-| 7 | Blocked storage does not crash the app | PASS |
-| 8 | The app also works when index.html is opened directly as a file | PASS |
+1. Ledger CSV downloads with original columns and correct rows
+2. Ledger CSV round trip keeps balances, order and tricky notes
+3. Invalid ledger CSV files give row-level errors and change nothing
+4. Product CSV: bad rows change nothing; good file adds and updates after confirmation
+5. Product CSV file chooser works and rejects other file types
+6. All report downloads produce the expected data
+7. Empty reports show a message instead of an empty file
+8. Full backup restores ledger, screenshots, products and orders into a fresh session
 
-## Storefront
+### Demo data and persistence (8)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Homepage has hero, 2 banners, 7 categories and products with working images | PASS |
-| 2 | Empty storefront shows an empty state and demo button | PASS |
-| 3 | Search (live, Hindi/Telugu names), category filters, no-match and clear | PASS |
-| 4 | Home search button: empty shows a message; a term opens results | PASS |
-| 5 | Cart: add, increase, decrease, remove, total, stock limit, empty state | PASS |
-| 6 | Cart blocks checkout when stock drops or a product is deleted | PASS |
-| 7 | Checkout validates empty name, phone and delivery address | PASS |
-| 8 | Typed checkout details survive a language change and another-tab update | PASS |
-| 9 | Order placement: confirmation, one order, stock reduced, cart cleared, history | PASS |
-| 10 | Order is not placed if the price changed while checking out | PASS |
-| 11 | UPI link has the order amount and says payment is unverified; shop WhatsApp link is correct | PASS |
-| 12 | UPI choice is hidden when the shop has no UPI ID; empty history and unknown pages explain | PASS |
+1. Fresh session loads the demo: ₹11,820 total, Ravi ₹670
+2. Demo cannot be loaded over existing records
+3. Data, cart and language survive reload and reopening the page
+4. Data written by the ORIGINAL app opens unchanged in the new app
+5. An undo copy made by the original app still works (with a warning)
+6. Damaged saved data: warning, no overwrite, raw download
+7. Blocked storage does not crash the app
+8. The app also works when index.html is opened directly as a file
 
-## Dashboard and inventory
+### Storefront (12)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Dashboard figures match the demo data | PASS |
-| 2 | Product form validates every field | PASS |
-| 3 | Add, edit with photo, remove photo, cancel and two-tap delete a product | PASS |
-| 4 | Stock buttons, low and out indicators, filters and search | PASS |
-| 5 | Order filters and empty filter state | PASS |
+1. Homepage has hero, 2 banners, 7 categories and products with working images
+2. Empty storefront shows an empty state and demo button
+3. Search (live, Hindi/Telugu names), category filters, no-match and clear
+4. Home search button: empty shows a message; a term opens results
+5. Cart: add, increase, decrease, remove, total, stock limit, empty state
+6. Cart blocks checkout when stock drops or a product is deleted
+7. Checkout validates empty name, phone and delivery address
+8. Typed checkout details survive a language change and another-tab update
+9. Order placement: confirmation, one order, stock reduced, cart cleared, history
+10. Order is not placed if the price changed while checking out
+11. UPI link has the order amount and says payment is unverified; shop WhatsApp link is correct
+12. UPI choice is hidden when the shop has no UPI ID; empty history and unknown pages explain
 
-## Integration: stock, orders, ledger
+### Dashboard and inventory (5)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Cash order: accept, mark paid, deliver; sales rise, ledger unchanged | PASS |
-| 2 | Credit order posts exactly once on delivery and links to the ledger | PASS |
-| 3 | Credit order for a new phone creates the ledger customer | PASS |
-| 4 | If saving the order fails after the ledger, the ledger is rolled back; retry charges once | PASS |
-| 5 | A half-finished delivery (entry exists, order open) cannot double-charge or be cancelled | PASS |
-| 6 | Editing or deleting an order entry in the ledger is flagged on the order | PASS |
-| 7 | Cancel restores stock once, adds no credit, and removes it from open orders | PASS |
-| 8 | Order links to WhatsApp and ledger are correct; deleting a product keeps order history | PASS |
-| 9 | An open orders screen updates when another tab places an order | PASS |
+1. Dashboard figures match the demo data
+2. Product form validates every field
+3. Add, edit with photo, remove photo, cancel and two-tap delete a product
+4. Stock buttons, low and out indicators, filters and search
+5. Order filters and empty filter state
 
-## Order on WhatsApp button
+### Integration: stock, orders, ledger (9)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Order page explains when no shop WhatsApp number is set, and shows the button once it is | PASS |
+1. Cash order: accept, mark paid, deliver; sales rise, ledger unchanged
+2. Credit order posts exactly once on delivery and links to the ledger
+3. Credit order for a new phone creates the ledger customer
+4. If saving the order fails after the ledger, the ledger is rolled back; retry charges once
+5. A half-finished delivery (entry exists, order open) cannot double-charge or be cancelled
+6. Editing or deleting an order entry in the ledger is flagged on the order
+7. Cancel restores stock once, adds no credit, and removes it from open orders
+8. Order links to WhatsApp and ledger are correct; deleting a product keeps order history
+9. An open orders screen updates when another tab places an order
 
-## Regression: bugs found by independent review
+### Order on WhatsApp button (1)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Saving a product edit does not overwrite stock changed meanwhile (same tab and other tab) | PASS |
-| 2 | Undo is refused when it would orphan a delivered credit order; nothing changes | PASS |
-| 3 | An import warns when it would detach delivered credit orders from their ledger entries | PASS |
-| 4 | Typing in settings or customer edit is not wiped by another tab; cart-only changes do not reset the screen | PASS |
-| 5 | Changing a customer phone moves their open orders so credit lands on the same customer | PASS |
-| 6 | Checkout accepts +91 and spaced phone numbers and stores 10 digits | PASS |
-| 7 | Product edit mode does not leak to another screen | PASS |
+1. Order page explains when no shop WhatsApp number is set, and shows the button once it is
 
-## Layout at 375px (and other widths)
+### Module 1: CSV dates (13)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | All 12 screens at 375px in en: no sideways scroll, overlap, clipping, broken image or tiny text | PASS |
-| 2 | All 12 screens at 375px in hi: no sideways scroll, overlap, clipping, broken image or tiny text | PASS |
-| 3 | All 12 screens at 375px in te: no sideways scroll, overlap, clipping, broken image or tiny text | PASS |
-| 4 | All screens at 320px, light theme: layout checks | PASS |
-| 5 | All screens at 768px, light theme: layout checks | PASS |
-| 6 | All screens at 1280px, light theme: layout checks | PASS |
-| 7 | All screens at 375px, dark theme: layout checks | PASS |
-| 8 | All screens at 1280px, dark theme: layout checks | PASS |
-| 9 | Text contrast is at least 4.5:1 on all screens, light and dark | PASS |
+1. Every supported date format is read as the right day
+2. Excel serial 46357 is exactly 1 December 2026 (checked against known dates)
+3. Impossible, month-first, 2-digit-year and unreadable dates are refused with the right reason
+4. A bad date gives a row-specific message naming the line, column and value, and changes nothing
+5. The downloaded template still imports unchanged: dates stay in YYYY-MM-DD
+6. A file edited and re-saved in Excel (dates changed to DD/MM/YYYY) imports to the same days, only after a check
+7. On an empty app, ambiguous dates and Excel serials still need a second tap; clear dates do not
+8. Changing the text after the check restarts the check (no stale confirmation)
+9. Day and month are never swapped: 03/04/2026 is 3 April, 31/12/2026 is 31 December
+10. Other edit damage: semicolon files, ₹ amounts and Excel-shortened phone numbers
+11. Product CSV also accepts semicolon files
+12. Date errors and the check message appear in Hindi and Telugu
+13. Shopkeeper + customer after a date-edited import: imported customer can order and credit lands on the same ledger
 
-## Navigation and language
+### Regression: bugs found by independent review (7)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | Every internal link on every screen leads to a real screen | PASS |
-| 2 | Menu, area switch, back link, browser Back and skip link work by clicking | PASS |
-| 3 | Outstanding balances are not shown on storefront screens | PASS |
-| 4 | Language hi: no leftover English interface text on any screen | PASS |
-| 5 | Language te: no leftover English interface text on any screen | PASS |
-| 6 | Import errors, validation messages and the reminder are translated | PASS |
-| 7 | All three languages have every text key with matching placeholders | PASS |
+1. Saving a product edit does not overwrite stock changed meanwhile (same tab and other tab)
+2. Undo is refused when it would orphan a delivered credit order; nothing changes
+3. An import warns when it would detach delivered credit orders from their ledger entries
+4. Typing in settings or customer edit is not wiped by another tab; cart-only changes do not reset the screen
+5. Changing a customer phone moves their open orders so credit lands on the same customer
+6. Checkout accepts +91 and spaced phone numbers and stores 10 digits
+7. Product edit mode does not leak to another screen
 
-## Console
+### Layout at 375px (and other widths) (9)
 
-| # | Test | Result |
-|---|---|---|
-| 1 | No page errors, console errors or failed local files during the whole run | PASS |
+1. All 12 screens at 375px in en: no sideways scroll, overlap, clipping, broken image or tiny text
+2. All 12 screens at 375px in hi: no sideways scroll, overlap, clipping, broken image or tiny text
+3. All 12 screens at 375px in te: no sideways scroll, overlap, clipping, broken image or tiny text
+4. All screens at 320px, light theme: layout checks
+5. All screens at 768px, light theme: layout checks
+6. All screens at 1280px, light theme: layout checks
+7. All screens at 375px, dark theme: layout checks
+8. All screens at 1280px, dark theme: layout checks
+9. Text contrast is at least 4.5:1 on all screens, light and dark
+
+### Navigation and language (7)
+
+1. Every internal link on every screen leads to a real screen
+2. Menu, area switch, back link, browser Back and skip link work by clicking
+3. Outstanding balances are not shown on storefront screens
+4. Language hi: no leftover English interface text on any screen
+5. Language te: no leftover English interface text on any screen
+6. Import errors, validation messages and the reminder are translated
+7. All three languages have every text key with matching placeholders
+
+### Console (1)
+
+1. No page errors, console errors or failed local files during the whole run
 
 ## Not tested, or only simulated
 
