@@ -123,17 +123,17 @@ const methodOk = m => { if (!M.METHODS.includes(m)) fail('eMethod'); return m; }
 const finish = (db, c) => { failIf(M.check(c)); failIf(M.checkOrderIds(db)); };
 
 /* A new order: its amount is recorded once, here. */
-M.addOrder = (db, c, { order, date, paise, note, id }) => {
+M.addOrder = (db, c, { order, date, paise, note, id, extra }) => {
   order = String(order || '').trim();
   if (!M.validOrderId(order)) fail('eOrderId');
   if (db.customers.some(x => x.entries.some(e => M.read(e).kind === 'order' && M.read(e).order === order))) fail('eOrderDup', { order });
-  add(db, c, { type: 'credit', kind: 'order', order, paise, date, note }, id);
+  add(db, c, { ...extra, type: 'credit', kind: 'order', order, paise, date, note }, id);
   finish(db, c);
 };
 
 /* A payment for an order, for the earlier balance, or kept as advance.
    Returns { confirm: { extra, out } } (and changes nothing) if part of it would be extra and has not been confirmed. */
-M.addPayment = (db, c, { order, to, paise, date, method, note, shot, id, confirmed }) => {
+M.addPayment = (db, c, { order, to, paise, date, method, note, shot, id, confirmed, extra: tag }) => {
   methodOk(method);
   const s = M.summary(c);
   if (order) {
@@ -142,7 +142,7 @@ M.addPayment = (db, c, { order, to, paise, date, method, note, shot, id, confirm
     const pay = Math.min(paise, Math.max(0, o.outstanding)), extra = paise - pay;
     if (extra > 0 && !confirmed) return { confirm: { extra, out: Math.max(0, o.outstanding), order } };
     const link = extra > 0 && pay > 0 ? newLink(db) : undefined;
-    if (pay > 0) add(db, c, { type: 'payment', kind: 'payment', order, paise: pay, date, method, note, shot, link }, id);
+    if (pay > 0) add(db, c, { ...tag, type: 'payment', kind: 'payment', order, paise: pay, date, method, note, shot, link }, id);
     if (extra > 0) add(db, c, { type: 'payment', kind: 'payment', pocket: 'advance', paise: extra, date, method,
       note: note || H.t('advExtraNote', { order }), shot: pay > 0 ? null : shot, link }, pay > 0 && id ? id + '-x' : id);
   } else if (to === 'previous') {

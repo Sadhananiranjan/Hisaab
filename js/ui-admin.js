@@ -65,6 +65,12 @@ function orderCard(o) {
         : t('creditNewCustomer', { name: o.customer.name }));
     }
   }
+  if (o.pay !== 'credit') {
+    if (o.status === 'delivered' && link) {
+      const c = link.customer, m = H.model.summary(c).byId.get(link.entry.order);
+      if (m) ledgerNote = el('p', { class: 'note', 'data-ledger-note': '' }, t('payPosted', { amt: money(m.ordered), paid: money(m.paid), out: money(Math.max(0, m.outstanding)) }));
+    } else if (open) ledgerNote = el('p', { class: 'note' }, t(o.paid ? 'payWillPaid' : 'payWillUnpaid', { method: t('pay_' + o.pay) }));
+  }
   const ledgerPhone = link ? link.customer.phone : inLedger && inLedger.phone;
   const message = t('msgOrder', { name: o.customer.name, shop: H.ledger.data.shop || t('ourShop'), no: o.no, status: t('st_' + o.status), amt: money(o.total) });
   return el('li', { class: 'card', 'data-order': o.id, 'data-status': o.status },
@@ -79,7 +85,7 @@ function orderCard(o) {
       o.status === 'placed' ? el('button', { type: 'button', 'data-accept': o.id, onclick: () => attempt(() => H.acceptOrder(o.id), t('orderUpdated')) }, t('accept')) : null,
       !open ? null : o.pay === 'credit' ? H.confirmButton(t('deliverCredit'), { 'data-deliver': o.id, class: 'primary-confirm' }, () => attempt(() => H.deliverOrder(o.id), t('orderUpdated')))
         : el('button', { type: 'button', 'data-deliver': o.id, onclick: () => attempt(() => H.deliverOrder(o.id), t('orderUpdated')) }, t('deliver')),
-      o.pay !== 'credit' && o.status !== 'cancelled' ? el('button', { type: 'button', class: 'ghost', 'data-paid': o.id, onclick: () => attempt(() => H.setPaid(o.id, !o.paid), t('orderUpdated')) }, t(o.paid ? 'unmarkPaid' : 'markPaid')) : null,
+      o.pay !== 'credit' && o.status !== 'cancelled' && !(o.paid && H.paymentEntry(o.id)) ? el('button', { type: 'button', class: 'ghost', 'data-paid': o.id, onclick: () => attempt(() => H.setPaid(o.id, !o.paid), t('orderUpdated')) }, t(o.paid ? 'unmarkPaid' : 'markPaid')) : null,
       ledgerPhone ? el('a', { class: 'btn ghost', href: '#c/' + ledgerPhone }, t('openLedger')) : null,
       el('a', { class: 'btn wa', 'data-wa-order': o.id, href: H.waLink(o.customer.phone, message), target: '_blank', rel: 'noopener' }, t('waCustomer')),
       open ? H.confirmButton(t('cancelOrder'), { 'data-cancel': o.id }, () => attempt(() => H.cancelOrder(o.id), t('orderCancelled'))) : null));

@@ -536,12 +536,14 @@ test('Order filters and empty filter state', async s => {
 });
 
 group('Integration: stock, orders, ledger');
-test('Cash order: accept, mark paid, deliver; sales rise, ledger unchanged', async s => {
-  await s.demo(); const led = await s.raw().then(r => JSON.parse(r)[0]);
+test('Cash order: accept, mark paid, deliver; sales rise, nothing is left owing (Module 3: the order and payment now enter the ledger)', async s => {
+  await s.demo(); const led = await s.ledger();
   await addToCart(s, 'demo-atta'); await checkoutWith(s); await s.p.waitForSelector('.success');
   const id = (await s.store()).orders.at(-1).id; await s.go('#/admin/orders');
   await s.p.click(`[data-accept="${id}"]`); await s.p.click(`[data-paid="${id}"]`); await s.p.click(`[data-deliver="${id}"]`);
-  const o = (await s.store()).orders.at(-1); eq(o.status, 'delivered'); eq(o.paid, true); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), led);
+  const o = (await s.store()).orders.at(-1); eq(o.status, 'delivered'); eq(o.paid, true);
+  const now = await s.ledger(); assert.deepStrictEqual(now.customers.slice(0, led.customers.length), led.customers); eq(now.customers.at(-1).entries.length, 2);
+  eq(await s.p.evaluate(() => window.H.ledger.data.customers.reduce((a, c) => a + window.H.balanceOf(c), 0)), 1182000);
   await s.go('#/admin'); eq(await s.text('#stat-today'), '₹925');
 });
 test('Credit order posts exactly once on delivery and links to the ledger', async s => {
@@ -1084,6 +1086,84 @@ test('Hindi and Telugu show statuses, tiles and form choices in their own langua
     await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang); await s.p.reload(); await s.p.waitForSelector('[data-order="L1"]');
     has(await s.text('[data-order="L1"] .badge'), word); await s.p.check('input[value=payment]', { force: true }); assert.ok(!/[A-Za-z]{4,}/.test((await s.text('#target-row label')).replace(/UPI/g, '')));
   }
+});
+
+/* ================= Module 3, Stage 1: how cash, UPI and credit orders enter the ledger ================= */
+group('Module 3 stage 1: order accounting');
+/* Places a one-item (Atta, ₹265) store order from the storefront and returns its id. */
+async function storeOrder(s, pay, phone, name = 'Walk-in') {
+  await addToCart(s, 'demo-atta'); await checkoutWith(s, { pay, name, phone }); await s.p.waitForSelector('.success');
+  return (await s.store()).orders.at(-1);
+}
+const custOf = async (s, phone) => (await s.ledger()).customers.find(c => c.phone === phone);
+const pocketOf = (s, phone, order) => s.p.evaluate(([ph, key]) => { const c = window.H.ledger.data.customers.find(x => x.phone === ph), m = window.H.model.summary(c); const o = m.byId.get(key);
+  return { ordered: o.ordered, paid: o.paid, out: o.outstanding, st: o.status, dues: m.dues, adv: m.advance, n: c.entries.length }; }, [phone, order]);
+test('Credit order: delivery records ONE order entry; the whole amount is outstanding', async s => {
+  await s.demo(); const o = await storeOrder(s, 'credit', '9000000701'); await s.go('#/admin/orders'); await s.twice(`[data-deliver="${o.id}"]`);
+  const c = await custOf(s, '9000000701'); eq(c.entries.length, 1); eq(c.entries[0].kind, 'order'); eq(c.entries[0].order, String(o.no)); eq(c.entries[0].paise, 26500); eq(c.entries[0].type, 'credit');
+  const m = await pocketOf(s, '9000000701', String(o.no)); eq(m.out, 26500); eq(m.paid, 0); eq(m.st, 'unpaid'); eq(m.dues, 26500); eq((await s.store()).orders.at(-1).posted, true);
+});
+test('Cash order marked paid before delivery: one order entry + one cash payment; nothing outstanding', async s => {
+  await s.demo(); const dues = await s.text('#total-outstanding').catch(() => null);
+  const o = await storeOrder(s, 'cash', '9000000702'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`);
+  eq((await custOf(s, '9000000702')), undefined); has(await s.text(`[data-order="${o.id}"]`), 'On delivery the order and its Cash payment will be recorded');
+  await s.p.click(`[data-deliver="${o.id}"]`);
+  const c = await custOf(s, '9000000702'); eq(c.entries.length, 2); eq(c.entries[0].kind, 'order'); eq(c.entries[1].kind, 'payment'); eq(c.entries[1].method, 'cash'); eq(c.entries[1].order, String(o.no)); eq(c.entries[1].paise, 26500); eq(c.entries[1].orderPay, o.id);
+  const m = await pocketOf(s, '9000000702', String(o.no)); eq(m.ordered, 26500); eq(m.paid, 26500); eq(m.out, 0); eq(m.st, 'paid'); eq(m.dues, 0); eq(m.adv, 0);
+  has(await s.text(`[data-order="${o.id}"] [data-ledger-note]`), 'order ₹265, paid ₹265, still to pay ₹0');
+  await s.go('#/admin/ledger'); eq(await s.text('#total-outstanding'), '₹11,820');
+});
+test('UPI order marked paid before delivery records a UPI payment', async s => {
+  await s.demo(); const o = await storeOrder(s, 'upi', '9000000703'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`); await s.p.click(`[data-deliver="${o.id}"]`);
+  const c = await custOf(s, '9000000703'); eq(c.entries.length, 2); eq(c.entries[1].method, 'upi'); eq((await pocketOf(s, '9000000703', String(o.no))).st, 'paid');
+});
+test('Cash order delivered unpaid, then marked paid: ONE payment for what is outstanding; never recorded twice; cannot be unmarked', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000704'); await s.go('#/admin/orders'); await s.p.click(`[data-deliver="${o.id}"]`);
+  let m = await pocketOf(s, '9000000704', String(o.no)); eq(m.st, 'unpaid'); eq(m.n, 1); has(await s.text(`[data-order="${o.id}"] [data-ledger-note]`), 'still to pay ₹265');
+  await s.p.click(`[data-paid="${o.id}"]`); m = await pocketOf(s, '9000000704', String(o.no)); eq(m.st, 'paid'); eq(m.n, 2); eq(m.out, 0);
+  eq(await s.p.locator(`[data-paid="${o.id}"]`).count(), 0, 'no unmark button once the payment is in the ledger');
+  const r = await s.p.evaluate(i => { const out = []; try { window.H.setPaid(i, true); out.push('ok'); } catch (e) { out.push(e.key); } try { window.H.setPaid(i, false); out.push('ok'); } catch (e) { out.push(e.key); } return out; }, o.id);
+  assert.deepStrictEqual(r, ['ok', 'eUnpayPosted']); eq((await pocketOf(s, '9000000704', String(o.no))).n, 2);
+});
+test('Part payment: order recorded once, part payment separate, "Mark paid" then adds only the remainder', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000705'); await s.go('#/admin/orders'); await s.p.click(`[data-deliver="${o.id}"]`);
+  await s.go('#c/9000000705'); await track(s, { type: 'payment', target: 'o:' + o.no, amount: 100, method: 'cash' });
+  let m = await pocketOf(s, '9000000705', String(o.no)); eq(m.ordered, 26500); eq(m.paid, 10000); eq(m.out, 16500); eq(m.st, 'partPaid');
+  await s.go('#/admin/orders'); has(await s.text(`[data-order="${o.id}"] [data-ledger-note]`), 'paid ₹100, still to pay ₹165'); await s.p.click(`[data-paid="${o.id}"]`);
+  m = await pocketOf(s, '9000000705', String(o.no)); eq(m.paid, 26500); eq(m.out, 0); eq(m.st, 'paid');
+  const e = (await custOf(s, '9000000705')).entries; eq(e.filter(x => x.kind === 'order').length, 1); eq(e.filter(x => x.kind === 'payment').map(x => x.paise).join(), '10000,16500');
+});
+test('Marking paid before delivery is only a note; the ledger is untouched until delivery', async s => {
+  await s.demo(); const before = await s.raw(); const o = await storeOrder(s, 'cash', '9000000706'); await s.go('#/admin/orders');
+  const afterOrder = (await s.raw()); await s.p.click(`[data-paid="${o.id}"]`); await s.p.click(`[data-paid="${o.id}"]`);
+  eq(JSON.parse(await s.raw())[0], JSON.parse(afterOrder)[0]); eq(JSON.parse(before)[0], JSON.parse(afterOrder)[0]); eq((await s.store()).orders.at(-1).paid, false);
+});
+test('Delivering twice (double tap, or from a second tab) never creates a second order or payment entry', async s => {
+  await s.demo(); const o = await storeOrder(s, 'upi', '9000000707'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`);
+  const other = await s.ctx.newPage(); await other.goto(BASE + '?today=2026-12-01#/admin/orders'); await other.waitForSelector('.order-grid');
+  await s.p.click(`[data-deliver="${o.id}"]`);
+  const r = await other.evaluate(i => { try { window.H.deliverOrder(i); return 'delivered twice'; } catch (e) { return e.key; } }, o.id); eq(r, 'eOrderState');
+  eq((await custOf(s, '9000000707')).entries.length, 2);
+});
+test('If saving the order fails after the ledger was written, the ledger is put back exactly (cash, paid)', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000708'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`);
+  const before = await s.p.evaluate(() => localStorage.getItem('hisaab.v1'));
+  const r = await s.p.evaluate(i => { const orig = window.H.shopBox.commit; window.H.shopBox.commit = () => 'eFull'; try { window.H.deliverOrder(i); return 'delivered'; } catch (e) { return e.key; } finally { window.H.shopBox.commit = orig; } }, o.id);
+  eq(r, 'eFull'); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), before); eq((await s.store()).orders.at(-1).status, 'placed');
+});
+test('A cash customer who is not in the ledger is added with a zero balance; other customers are untouched', async s => {
+  await s.demo(); const before = await s.ledger(); const o = await storeOrder(s, 'cash', '9000000709', 'Cash Buyer'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`); await s.p.click(`[data-deliver="${o.id}"]`);
+  const after = await s.ledger(); eq(after.customers.length, before.customers.length + 1); eq(after.customers.at(-1).name, 'Cash Buyer');
+  assert.deepStrictEqual(after.customers.slice(0, -1), before.customers); eq(await s.p.evaluate(() => window.H.balanceOf(window.H.ledger.data.customers.at(-1))), 0);
+});
+test('Orders delivered before this version stay exactly as they were (nothing is back-filled into the ledger)', async s => {
+  await s.demo(); const led = await s.ledger(); assert.ok(led.customers.every(c => c.entries.every(e => !e.orderPay)));
+  const st = await s.store(); assert.ok(st.orders.filter(o => o.status === 'delivered' && o.pay !== 'credit').every(o => !o.posted), 'delivered cash/UPI orders from before are not marked as in the ledger');
+  eq(await s.p.evaluate(() => window.H.ledger.data.customers.reduce((a, c) => a + window.H.balanceOf(c), 0)), 1182000);
+});
+test('Orders report shows what happened in the ledger', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000710'); await s.go('#/admin/orders'); await s.p.click(`[data-paid="${o.id}"]`); await s.p.click(`[data-deliver="${o.id}"]`);
+  const rows = await s.p.evaluate(() => window.H.ordersCsvRows(window.H.shopBox.data.orders)); assert.ok(rows.some(r => r[7] === 'paid, in ledger'));
 });
 
 group('Layout at 375px (and other widths)');

@@ -194,12 +194,43 @@ H.cancelOrder = id => editOrder(id, ['placed', 'accepted'], (o, next) => {
   o.status = 'cancelled';
   o.items.forEach(i => { const p = next.products.find(x => x.id === i.pid); if (p) p.stock = Math.min(MAX_STOCK, p.stock + i.qty); });
 });
-H.setPaid = (id, paid) => editOrder(id, ['placed', 'accepted', 'delivered'], o => {
-  if (o.pay === 'credit') fail('eOrderState');
-  o.paid = paid;
-});
+/* Cash or UPI "paid". Before delivery it is only a note on the order. Once the order is in the ledger,
+   marking it paid records ONE payment for what is still outstanding; it is never recorded twice,
+   and a recorded payment can only be undone by reversing it in the ledger. */
+H.setPaid = (id, paid) => {
+  H.ledger.reload(); H.shopBox.reload();
+  const order = H.order(id);
+  if (!order) fail('eGone');
+  if (order.pay === 'credit' || !['placed', 'accepted', 'delivered'].includes(order.status)) fail('eOrderState');
+  const link = H.creditEntry(id);
+  if (!link) { editOrder(id, ['placed', 'accepted', 'delivered'], o => { o.paid = paid; }); return; }
+  if (!paid) { if (H.paymentEntry(id)) fail('eUnpayPosted'); editOrder(id, ['delivered'], o => { o.paid = false; }); return; }
+  const before = H.ledger.raw;
+  let added = false;
+  if (!H.paymentEntry(id)) {
+    const db = H.ledger.copy();
+    const c = db.customers.find(x => x.phone === link.customer.phone);
+    const o = H.model.summary(c).byId.get(link.entry.order);
+    const out = o ? Math.max(0, o.outstanding) : 0;
+    if (out > 0) {
+      H.model.addPayment(db, c, { order: link.entry.order, paise: out, date: today(), method: order.pay, note: H.t('orderPaidNote', { no: order.no }), extra: { orderPay: id } });
+      fail(H.ledger.commit(db));
+      added = true;
+    }
+  }
+  try { editOrder(id, ['delivered'], o => { o.paid = true; }); }
+  catch (e) { if (added) H.ledger.restore(before); throw e; }
+};
 
 /* The ledger entry made for an order, wherever that customer's record now is. */
+/* The payment entry made when a cash or UPI order was marked paid (at most one per order). */
+H.paymentEntry = orderId => {
+  for (const customer of H.ledger.data.customers) {
+    const entry = customer.entries.find(e => e.orderPay === orderId);
+    if (entry) return { customer, entry };
+  }
+  return null;
+};
 H.creditEntry = orderId => {
   for (const customer of H.ledger.data.customers) {
     const entry = customer.entries.find(e => e.orderId === orderId);
@@ -218,13 +249,18 @@ H.deliverOrder = id => {
   if (order.status !== 'placed' && order.status !== 'accepted') fail('eOrderState');
   const before = H.ledger.raw;
   let posted = false;
-  if (order.pay === 'credit' && !H.creditEntry(id)) {
+  /* Every order, whatever the payment type, enters the ledger once, on delivery:
+     one order entry for the full amount, plus (cash or UPI already marked paid) one payment entry. */
+  if (!H.creditEntry(id)) {
     const db = H.ledger.copy();
     let c = db.customers.find(x => x.phone === order.customer.phone);
     if (!c) { c = { name: order.customer.name, phone: order.customer.phone, entries: [] }; db.customers.push(c); }
-    db.seq += 1;
     const taken = db.customers.some(x => x.entries.some(e => e.order === String(order.no)));
-    c.entries.push({ id: 'e' + db.seq, seq: db.seq, type: 'credit', kind: 'order', order: taken ? order.no + '-' + id : String(order.no), paise: order.total, date: today(), note: H.t('orderNote', { no: order.no }), shot: null, orderId: id });
+    const key = taken ? order.no + '-' + id : String(order.no), date = today();
+    H.model.addOrder(db, c, { order: key, date, paise: order.total, note: H.t('orderNote', { no: order.no }), extra: { orderId: id } });
+    if (order.pay !== 'credit' && order.paid && !H.paymentEntry(id)) {
+      H.model.addPayment(db, c, { order: key, paise: order.total, date, method: order.pay, note: H.t('orderPaidNote', { no: order.no }), extra: { orderPay: id } });
+    }
     fail(H.ledger.commit(db));
     posted = true;
   }
@@ -232,7 +268,7 @@ H.deliverOrder = id => {
     editOrder(id, ['placed', 'accepted'], o => {
       o.status = 'delivered';
       o.deliveredOn = today();
-      if (o.pay === 'credit') o.posted = true;
+      o.posted = true;
     });
   } catch (e) {
     if (posted) H.ledger.restore(before);
@@ -245,7 +281,7 @@ H.sum = list => list.reduce((s, o) => s + o.total, 0);
 
 H.ordersCsvRows = list => [['Order', 'Ordered on', 'Delivered on', 'Customer', 'Phone', 'Status', 'Payment method', 'Payment', 'Items', 'Total'],
   ...[...list].sort((a, b) => b.no - a.no).map(o => [o.no, o.date, o.deliveredOn || '', o.customer.name, o.customer.phone, o.status, o.pay,
-    o.pay === 'credit' ? (o.posted ? 'in ledger' : 'not in ledger') : o.paid ? 'marked paid' : 'not marked paid',
+    o.pay === 'credit' ? (o.posted ? 'in ledger' : 'not in ledger') : o.posted ? (o.paid ? 'paid, in ledger' : 'in ledger, not paid') : o.paid ? 'marked paid' : 'not marked paid',
     o.items.map(i => `${i.qty} x ${i.name} (${i.unit})`).join('; '), H.plain(o.total)])];
 H.salesCsvRows = () => {
   const rows = [['Delivered on', 'Order', 'Product', 'Unit', 'Quantity', 'Unit price', 'Line total']];
