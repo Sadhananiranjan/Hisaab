@@ -33,10 +33,17 @@ async function session({ width = 375, scheme = 'light' } = {}) {
     store: () => s.p.evaluate(() => JSON.parse(localStorage.getItem('hisaab.store.v1'))),
     raw: () => s.p.evaluate(() => JSON.stringify([localStorage.getItem('hisaab.v1'), localStorage.getItem('hisaab.store.v1')])),
     async addCustomer(name, phone) { await s.p.fill('#cust-name', name); await s.p.fill('#cust-phone', phone); await s.p.click('#cust-save'); },
-    async entry(type, amount, date, note = '') {
+    /* A payment must say what it is for (Module 2). `to` is 'previous', 'advance' or 'o:<Order ID>'; the default is the earlier balance when something is owed there, otherwise advance. */
+    async entry(type, amount, date, note = '', to = null) {
       await s.p.check(`input[name=type][value=${type}]`, { force: true }); await s.p.fill('#amount', amount); await s.p.fill('#date', date);
+      if (type === 'payment') await s.pickTarget(to);
       await s.p.fill('#note', note); await s.p.click('#entry-save');
       await s.p.waitForFunction(() => !document.querySelector('#entry-save').disabled);
+    },
+    async pickTarget(to = null) {
+      if (await s.p.isHidden('#target')) return;
+      const pick = to || await s.p.evaluate(() => (window.H.model.summary(window.H.ledger.data.customers.find(c => location.hash.endsWith(c.phone))).earlier > 0 ? 'previous' : 'advance'));
+      await s.p.selectOption('#target', pick);
     },
     async import(value) {
       await s.go('#/admin/ledger');
@@ -184,7 +191,7 @@ test('Reminder opens a new tab at the wa.me address (WhatsApp itself is stubbed)
   await tab.waitForLoadState(); has(tab.url(), 'wa.me/919000000101'); has(tab.url(), '670');
 });
 test('Reminder updates after a new entry; advance wording has no UPI link', async s => {
-  await s.demo(); await s.go('#c/9000000101'); await s.entry('payment', '700', '2026-12-01');
+  await s.demo(); await s.go('#c/9000000101'); await s.entry('payment', '670', '2026-12-01'); await s.entry('payment', '30', '2026-12-01', '', 'advance');
   const m = waMessage(await s.p.getAttribute('#cust-head [data-remind]', 'href')); has(m, 'advance of ₹30'); assert.ok(!m.includes('upi://'));
 });
 test('Opening Settings never overwrites what is being typed, even after a cart change elsewhere', async s => {
@@ -203,7 +210,7 @@ test('Shop settings: invalid UPI and shop phone rejected; valid values saved', a
 group('Original: payment screenshots');
 test('Upload, thumbnail, viewer, reload retention', async s => {
   await s.demo(); await s.go('#c/9000000101');
-  await s.p.check('input[value=payment]', { force: true }); await s.attachShot(); await s.p.fill('#amount', '70'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot(); await s.p.fill('#amount', '70'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
   await s.p.reload(); await s.p.waitForSelector('[data-shot]');
   assert.ok(await s.p.$eval('[data-shot]', i => i.complete && i.naturalWidth > 0));
   await s.p.click('.shot-btn'); assert.ok(await s.p.isVisible('#viewer'));
@@ -211,7 +218,7 @@ test('Upload, thumbnail, viewer, reload retention', async s => {
 });
 test('Viewer closes with Close, Escape, backdrop and Back navigation', async s => {
   await s.demo(); await s.go('#/admin/ledger'); await s.p.click('[data-customer="9000000101"] a.open'); await s.p.waitForSelector('#customer:not([hidden])');
-  await s.p.check('input[value=payment]', { force: true }); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
   const open = () => s.p.click('.shot-btn'), shut = async () => eq(await s.p.isVisible('#viewer'), false);
   await open(); await s.p.click('#viewer-close'); await shut();
   await open(); await s.p.keyboard.press('Escape'); await shut();
@@ -220,7 +227,7 @@ test('Viewer closes with Close, Escape, backdrop and Back navigation', async s =
 });
 test('Editing keeps a screenshot; switching to credit cannot drop it silently', async s => {
   await s.demo(); await s.go('#c/9000000101');
-  await s.p.check('input[value=payment]', { force: true }); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
   const id = (await s.ledger()).customers[0].entries.at(-1).id;
   await s.p.click(`[data-edit="${id}"]`); await s.p.fill('#note', 'kept'); await s.p.click('#entry-save');
   await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent === 'Saved.'); eq(await s.p.locator('[data-shot]').count(), 1);
@@ -230,19 +237,19 @@ test('Editing keeps a screenshot; switching to credit cannot drop it silently', 
 });
 test('A file that is not a picture shows an error and saves nothing', async s => {
   await s.demo(); await s.go('#c/9000000101'); const before = await s.raw();
-  await s.p.check('input[value=payment]', { force: true });
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget();
   await s.p.setInputFiles('#shot-input', { name: 'x.png', mimeType: 'image/png', buffer: Buffer.from('not an image') });
   await s.p.fill('#amount', '1'); await s.p.click('#entry-save');
   await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent.includes('picture')); eq(await s.raw(), before);
 });
 test('Amount reading: offline falls back to typing', async s => {
-  await s.demo(); await s.go('#c/9000000101'); await s.p.check('input[value=payment]', { force: true }); await s.attachShot();
+  await s.demo(); await s.go('#c/9000000101'); await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot();
   await s.p.waitForFunction(() => document.querySelector('#ocr-status').textContent.includes('Could not read'));
 });
 test('Amount reading: result fills the field (text reader SIMULATED)', async s => {
   await s.demo(); await s.go('#c/9000000101');
   await s.p.evaluate(() => { window.Tesseract = { createWorker: async () => ({ setParameters: async () => {}, recognize: async () => ({ data: { blocks: [{ paragraphs: [{ lines: [{ text: '₹ 450', bbox: { y0: 0, y1: 60 } }] }] }] } }) }) }; });
-  await s.p.check('input[value=payment]', { force: true }); await s.attachShot();
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot();
   await s.p.waitForFunction(() => document.querySelector('#amount').value === '450');
   await s.p.check('input[value=credit]', { force: true }); eq(await s.p.inputValue('#amount'), '');
 });
@@ -306,11 +313,11 @@ test('Imported text is shown as text, never run as HTML', async s => {
 });
 
 group('CSV export and import');
-test('Ledger CSV downloads with original columns and correct rows', async s => {
+test('Ledger CSV downloads with the order-tracking columns and correct rows', async s => {
   await s.demo(); await s.go('#/admin/ledger'); const d = await s.download('#export-csv');
   eq(d.name, 'hisaab-2026-12-01.csv'); const lines = d.body.replace('﻿', '').split('\r\n');
-  eq(lines[0], '"Name","Phone","Date","Type","Amount","Note","Customer balance"'); eq(lines.length, 15);
-  assert.ok(lines.some(l => l.startsWith('"Ravi Kumar"') && l.endsWith('"670.00"')));
+  eq(lines[0], '"Customer name","Phone","Order ID","Order date","Transaction date","Row type","Pocket","Amount","Ordered amount","Amount paid","Payment method","Order Outstanding","Customer Outstanding","Customer Advance","Payment status","Note","Entry ID","Link ID"'); eq(lines.length, 15);
+  const ravi = lines.filter(l => l.startsWith('"Ravi Kumar"')); assert.ok(ravi.at(-1).includes('"670.00","0.00"'), 'last row of a customer carries the final balance');
 });
 test('Ledger CSV round trip keeps balances, order and tricky notes', async s => {
   await s.demo(); await s.go('#c/9000000101');
@@ -360,7 +367,7 @@ test('Empty reports show a message instead of an empty file', async s => {
   for (const id of ['#rep-sales', '#rep-orders', '#rep-inventory', '#rep-ledger']) { await s.p.click(id); has(await s.text('#page-msg'), 'nothing to download'); }
 });
 test('Full backup restores ledger, screenshots, products and orders into a fresh session', async s => {
-  await s.demo(); await s.go('#c/9000000101'); await s.p.check('input[value=payment]', { force: true }); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
+  await s.demo(); await s.go('#c/9000000101'); await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot(); await s.p.fill('#amount', '1'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
   await s.go('#/admin/ledger'); const d = await s.download('#export-json'); const l = await s.ledger(), st = await s.store();
   const b = await session(); await b.import(d.body);
   assert.deepStrictEqual(await b.ledger(), l); assert.deepStrictEqual(await b.store(), st); await b.ctx.close();
@@ -384,7 +391,7 @@ test('Data written by the ORIGINAL app opens unchanged in the new app', async s 
   await s.p.goto(BASE + 'backup/index.original.html?today=2026-12-01');
   await s.addCustomer('Legacy', '9000000401'); await s.p.click('#list a.open');
   await s.entry('credit', '250.75', '2026-11-01', 'old'); await s.entry('payment', '50', '2026-11-02');
-  await s.p.check('input[value=payment]', { force: true }); await s.attachShot(); await s.p.fill('#amount', '0.75'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
+  await s.p.check('input[value=payment]', { force: true }); await s.pickTarget(); await s.attachShot(); await s.p.fill('#amount', '0.75'); await s.p.click('#entry-save'); await s.p.waitForSelector('[data-shot]');
   const raw = await s.p.evaluate(() => localStorage.getItem('hisaab.v1'));
   await s.go('#c/9000000401'); eq(await bal(s), '₹200'); eq(await s.p.locator('[data-shot]').count(), 1);
   eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), raw);
@@ -568,7 +575,11 @@ test('A half-finished delivery (entry exists, order open) cannot double-charge o
 test('Editing or deleting an order entry in the ledger is flagged on the order', async s => {
   await s.demo(); await s.go('#/admin/orders'); await s.twice('[data-deliver="demo-order-5"]');
   const id = (await s.ledger()).customers[0].entries.at(-1).id;
-  await s.go('#c/9000000101'); await s.p.click(`[data-edit="${id}"]`); await s.p.fill('#amount', '100'); await s.p.click('#entry-save');
+  await s.go('#c/9000000101'); await s.p.click(`[data-edit="${id}"]`);
+  assert.ok(await s.p.$eval('#amount', n => n.readOnly), 'an order entry\'s amount is locked'); await s.p.click('#edit-cancel');
+  /* an old-style entry linked to the order (as the previous version saved it) can still be edited, and the order page flags it */
+  await s.p.evaluate(i => { const n = window.H.ledger.copy(); const e = n.customers[0].entries.find(x => x.id === i); delete e.kind; delete e.order; window.H.ledger.commit(n); window.H.render(); }, id);
+  await s.p.click(`[data-edit="${id}"]`); await s.p.fill('#amount', '100'); await s.p.click('#entry-save');
   await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent === 'Saved.');
   await s.go('#/admin/orders'); has(await s.text('[data-order="demo-order-5"]'), 'was edited');
   await s.go('#c/9000000101'); await s.twice(`[data-delete="${id}"]`); await s.go('#/admin/orders'); has(await s.text('[data-order="demo-order-5"]'), 'no longer there');
@@ -751,6 +762,330 @@ const inspect = () => {
   document.querySelectorAll('img').forEach(i => { if (visible(i) && (!i.complete || !i.naturalWidth)) out.push('broken image ' + i.src.slice(0, 40)); });
   return [...new Set(out)];
 };
+/* ================= Module 2: orders, payments, advance, returns, refunds ================= */
+group('Module 2: order pockets and payments');
+const P = '9000000301';
+async function fresh(s, phone = P, name = 'Meena') { await s.go('#/admin/ledger'); await s.addCustomer(name, phone); await s.go('#c/' + phone); }
+/* Fills and saves the entry form like a shopkeeper would; returns the message shown. */
+async function track(s, o) {
+  const p = s.p;
+  await p.check(`input[name=type][value=${o.type}]`, { force: true });
+  if (o.order) await p.fill('#order-id', o.order);
+  if (o.target !== undefined) await p.selectOption('#target', o.target);
+  if (o.method) await p.selectOption('#method', o.method);
+  await p.fill('#amount', String(o.amount)); await p.fill('#date', o.date || '2026-12-01'); await p.fill('#note', o.note || '');
+  await p.click('#entry-save'); await p.waitForFunction(() => !document.querySelector('#entry-save').disabled);
+  return s.text('#entry-msg');
+}
+/* Money figures for the customer on screen, worked out by the app itself. */
+const sum = (s, phone = P) => s.p.evaluate(ph => {
+  const c = window.H.ledger.data.customers.find(x => x.phone === ph), m = window.H.model.summary(c);
+  return { dues: m.dues, adv: m.advance, net: m.net, bal: window.H.balanceOf(c), earlier: m.earlier, avail: m.available,
+    o: Object.fromEntries(m.orders.map(o => [o.id, { ord: o.ordered, paid: o.paid, out: o.outstanding, ret: o.returned, st: o.status }])), n: c.entries.length };
+}, phone);
+/* Runs model operations directly (to set a scene quickly). steps: [[function, args], ...] */
+const doOps = (s, steps, phone = P) => s.p.evaluate(([ph, st]) => {
+  const db = window.H.ledger.copy(), c = db.customers.find(x => x.phone === ph), out = [];
+  for (const [fn, args] of st) { try { out.push(window.H.model[fn](db, c, { date: '2026-11-20', method: 'cash', note: '', ...args }) || null); } catch (e) { out.push({ error: e.key, vars: e.vars }); } }
+  window.H.ledger.commit(db); window.H.render(); return out;
+}, [phone, steps]);
+const money = n => '₹' + n.toLocaleString('en-IN');
+
+test('Old Hisaab data: every balance and entry is unchanged, and dues − advance = net', async s => {
+  await s.demo(); const before = await s.ledger();
+  const all = await s.p.evaluate(() => window.H.ledger.data.customers.map(c => { const m = window.H.model.summary(c); return [window.H.balanceOf(c), m.dues - m.advance, m.net, m.earlier, m.orders.length]; }));
+  for (const [bal, diff, net, earlier, orders] of all) { eq(diff, bal); eq(net, bal); eq(earlier, bal); eq(orders, 0); }
+  await s.go('#c/9000000101'); await s.go('#/admin/ledger'); await s.go('#c/9000000106'); assert.deepStrictEqual(await s.ledger(), before);
+  eq(await s.text('#total-outstanding'), '₹11,820');
+});
+test('Data saved by the original app (no new fields) loads with balances intact and shows as earlier entries', async s => {
+  await s.import({ customers: [{ name: 'Old', phone: P, entries: [{ type: 'credit', amount: 500, date: '2026-10-01' }, { type: 'payment', amount: 200, date: '2026-10-05' }] }] });
+  await s.go('#c/' + P); eq(await bal(s), '₹300'); const m = await sum(s); eq(m.earlier, 30000); eq(m.dues, 30000); eq(m.adv, 0);
+  assert.ok(!(await s.p.isVisible('#orders-card'))); eq(await s.text('#money-card [data-dues]'), '₹300');
+});
+test('A new order records its amount once; two payments add up to Paid with no duplicated amount', async s => {
+  await fresh(s);
+  has(await track(s, { type: 'order', order: 'B-12', amount: 1000, date: '2026-11-25' }), 'Saved');
+  let m = await sum(s); eq(m.o['B-12'].st, 'unpaid'); eq(m.dues, 100000);
+  has(await s.text('[data-order="B-12"] .badge'), 'Unpaid');
+  await track(s, { type: 'payment', target: 'o:B-12', amount: 400, method: 'cash', date: '2026-11-26' });
+  m = await sum(s); eq(m.o['B-12'].st, 'partPaid'); eq(m.o['B-12'].out, 60000); has(await s.text('[data-order="B-12"] .badge'), 'Part Paid');
+  has(await s.text('[data-order="B-12"] [data-outstanding]'), '₹600');
+  await track(s, { type: 'payment', target: 'o:B-12', amount: 600, method: 'upi', date: '2026-11-27' });
+  m = await sum(s); eq(m.o['B-12'].st, 'paid'); eq(m.dues, 0); eq(m.bal, 0); eq(m.n, 3);
+  const e = (await s.ledger()).customers[0].entries; eq(e.filter(x => x.type === 'credit').reduce((a, x) => a + x.paise, 0), 100000); eq(e.filter(x => x.kind === 'order').length, 1);
+  has(await s.text('[data-order="B-12"] .badge'), 'Paid'); has(await s.text('[data-order="B-12"] .history'), 'UPI'); has(await s.text('[data-order="B-12"] .history'), 'Cash');
+  eq(await s.text('[data-order="B-12"] [data-ordered]'), '₹1,000');
+});
+test('Two genuine identical payments are both kept, each with its own Entry ID', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'A1', amount: 900, date: '2026-11-25' });
+  await track(s, { type: 'payment', target: 'o:A1', amount: 100, method: 'cash', date: '2026-11-26', note: 'same' });
+  await track(s, { type: 'payment', target: 'o:A1', amount: 100, method: 'cash', date: '2026-11-26', note: 'same' });
+  const e = (await s.ledger()).customers[0].entries.filter(x => x.kind === 'payment'); eq(e.length, 2); assert.notStrictEqual(e[0].id, e[1].id);
+  eq((await sum(s)).o.A1.out, 70000);
+});
+test('Accidental double submit saves once; re-sending the same Entry ID is refused', async s => {
+  await fresh(s); await s.p.check('input[value=order]', { force: true }); await s.p.fill('#order-id', 'D1'); await s.p.fill('#amount', '50');
+  await s.p.dblclick('#entry-save'); await s.p.waitForFunction(() => !document.querySelector('#entry-save').disabled);
+  eq((await sum(s)).n, 1);
+  const r = await s.p.evaluate(() => { const db = window.H.ledger.copy(), c = db.customers[0], out = [];
+    for (let i = 0; i < 2; i++) try { window.H.model.addPayment(db, c, { order: 'D1', paise: 1000, date: '2026-12-01', method: 'cash', note: '', id: 'same-id' }); out.push('ok'); } catch (e) { out.push(e.key); }
+    return out; });
+  assert.deepStrictEqual(r, ['ok', 'eDupSubmit']);
+});
+test('Several orders for one customer keep separate pockets; the total is their sum plus earlier dues', async s => {
+  await s.demo(); await s.go('#c/9000000101'); /* Ravi: ₹670 earlier */
+  await track(s, { type: 'order', order: 'R-1', amount: 300, date: '2026-11-28' }); await track(s, { type: 'order', order: 'R-2', amount: 200, date: '2026-11-29' });
+  await track(s, { type: 'payment', target: 'o:R-1', amount: 100 }); await track(s, { type: 'payment', target: 'previous', amount: 70 });
+  const m = await sum(s, '9000000101'); eq(m.o['R-1'].out, 20000); eq(m.o['R-2'].out, 20000); eq(m.earlier, 60000); eq(m.dues, 100000); eq(m.bal, 100000);
+  eq(await bal(s), '₹1,000'); eq(await s.p.locator('#orders-list [data-order]').count(), 2); has(await s.text('[data-earlier]'), '₹600');
+});
+test('A payment must say what it is for; nothing is saved until the shopkeeper chooses', async s => {
+  await s.demo(); await s.go('#c/9000000101'); const before = await s.raw();
+  has(await track(s, { type: 'payment', target: '', amount: 10 }), 'Choose what this money is for'); eq(await s.raw(), before);
+  const opts = await s.p.$$eval('#target option', o => o.map(x => x.value)); assert.deepStrictEqual(opts, ['', 'previous', 'advance']);
+  has(await s.text('#target'), 'Previous outstanding balance'); has(await s.text('#target'), 'Customer advance');
+});
+test('Payment towards previous balance cannot exceed it; with no previous balance it is refused', async s => {
+  await s.demo(); await s.go('#c/9000000101');
+  has(await track(s, { type: 'payment', target: 'previous', amount: 671 }), 'only ₹670'); eq((await sum(s, '9000000101')).bal, 67000);
+  has(await track(s, { type: 'payment', target: 'previous', amount: 670 }), 'Saved'); eq(await bal(s), '₹0');
+  has(await track(s, { type: 'payment', target: 'previous', amount: 1 }), 'no previous outstanding balance');
+  has(await track(s, { type: 'payment', target: 'advance', amount: 50 }), 'Saved'); eq(await bal(s), '-₹50'); const m = await sum(s, '9000000101'); eq(m.adv, 5000); eq(m.dues, 0);
+  eq(await s.text('#money-card [data-adv]'), '₹50'); eq(await s.text('#money-card [data-net]'), '-₹50');
+});
+test('Unknown Order ID is refused with a clear message and nothing changes', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'K1', amount: 100 }); const before = await s.raw();
+  const r = await doOps(s, [['addPayment', { order: 'NOPE', paise: 1000 }], ['addReturn', { order: 'NOPE', paise: 1000 }]]);
+  eq(r[0].error, 'eOrderUnknown'); eq(r[1].error, 'eOrderUnknown'); eq(await s.p.evaluate(() => window.H.errorText(new window.H.AppError('eOrderUnknown', { order: 'NOPE' }))), 'There is no Order NOPE for this customer, so nothing was saved.');
+  eq(await s.raw(), before);
+});
+test('Order IDs must be new, valid and unique across all customers', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'U1', amount: 100 });
+  has(await track(s, { type: 'order', order: 'U1', amount: 100 }), 'already used');
+  has(await track(s, { type: 'order', order: 'bad id!', amount: 100 }), 'Order ID'); has(await track(s, { type: 'order', order: '', amount: 100 }), 'Order ID');
+  await s.go('#/admin/ledger'); await s.addCustomer('Other', '9000000302'); await s.go('#c/9000000302');
+  has(await track(s, { type: 'order', order: 'U1', amount: 5 }), 'already used'); eq((await sum(s, '9000000302')).n, 0);
+});
+test('Payments cannot be dated before their order', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'E1', amount: 100, date: '2026-11-20' });
+  has(await track(s, { type: 'payment', target: 'o:E1', amount: 10, date: '2026-11-19' }), 'before Order E1 was placed'); eq((await sum(s)).n, 1);
+});
+test('Overpaying an order asks first; confirmed extra becomes a separate customer advance', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'O1', amount: 500, date: '2026-11-25' });
+  const msg = await track(s, { type: 'payment', target: 'o:O1', amount: 700, method: 'upi' });
+  has(msg, '₹200 more than Order O1 still needs (₹500)'); eq((await sum(s)).n, 1); has(await s.text('#entry-save'), 'keep the extra as advance');
+  await s.p.fill('#amount', '750'); has(await s.text('#entry-save'), 'Save entry'); await s.p.fill('#amount', '700'); await s.p.click('#entry-save'); has(await s.text('#entry-msg'), '₹200 more');
+  await s.p.click('#entry-save'); await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent === 'Saved.');
+  const m = await sum(s); eq(m.o.O1.st, 'paid'); eq(m.o.O1.out, 0); eq(m.adv, 20000); eq(m.dues, 0); eq(m.net, -20000); eq(m.n, 3);
+  const e = (await s.ledger()).customers[0].entries.slice(1); eq(e[0].link, e[1].link); assert.ok(e[0].link); eq(e[1].pocket, 'advance');
+  eq(await s.text('#advance-card [data-available]'), '₹200'); has(await s.text('#advance-list'), 'UPI');
+});
+test('A payment to an already-paid order is all extra: it needs confirmation and becomes advance', async s => {
+  await fresh(s); await doOps(s, [['addOrder', { order: 'P1', paise: 10000 }], ['addPayment', { order: 'P1', paise: 10000 }]]);
+  const r = await doOps(s, [['addPayment', { order: 'P1', paise: 500 }]]); eq(r[0].confirm.extra, 500); eq((await sum(s)).n, 2);
+  const r2 = await doOps(s, [['addPayment', { order: 'P1', paise: 500, confirmed: true }]]); assert.ok(r2[0]); const m = await sum(s); eq(m.adv, 500); eq(m.o.P1.out, 0);
+});
+test('Advance can be used on a later order; the balance does not change and history is complete', async s => {
+  await fresh(s); await track(s, { type: 'payment', target: 'advance', amount: 300, method: 'cash', date: '2026-11-20' });
+  await track(s, { type: 'order', order: 'N1', amount: 1000, date: '2026-11-25' }); const before = await sum(s); eq(before.net, 70000);
+  has(await s.text('[data-order="N1"] [data-use-advance]'), 'Use advance'); await s.p.click('[data-use-advance="N1"]');
+  eq(await s.p.inputValue('#target'), 'o:N1'); has(await track(s, { type: 'useadv', target: 'o:N1', amount: 200, date: '2026-11-26' }), 'Saved');
+  const m = await sum(s); eq(m.o.N1.out, 80000 - 0 - 0 + 0 - 0 > 0 ? 80000 : 0); eq(m.adv, 10000); eq(m.net, 70000); eq(m.bal, 70000);
+  has(await s.text('[data-order="N1"] .history'), 'Advance used'); has(await s.text('#advance-list'), 'Moved from advance');
+  has(await track(s, { type: 'useadv', target: 'o:N1', amount: 150 }), 'Only ₹100 of advance'); has(await track(s, { type: 'useadv', target: 'o:N1', amount: 100 }), 'Saved');
+  eq((await sum(s)).adv, 0); eq((await sum(s)).o.N1.out, 70000); eq((await sum(s)).avail, 0);
+  eq(await s.p.locator('[data-use-advance]').count(), 0);
+});
+test('Using advance cannot exceed what is due or what is available', async s => {
+  await fresh(s); await doOps(s, [['addPayment', { to: 'advance', paise: 100000 }], ['addOrder', { order: 'Q1', paise: 20000 }]]);
+  const r = await doOps(s, [['useAdvance', { order: 'Q1', paise: 30000 }], ['useAdvance', { order: 'Q1', paise: 5000, to: '' }], ['useAdvance', { to: 'previous', paise: 100 }]]);
+  eq(r[0].error, 'eAdvRoom'); assert.ok(r[1] === null || !r[1].error); eq(r[2].error, 'eAdvRoom'); eq((await sum(s)).o.Q1.out, 15000);
+});
+test('Partial and full returns adjust the order, the advance and the balance', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'T1', amount: 1000, date: '2026-11-25' });
+  has(await track(s, { type: 'return', target: 'o:T1', amount: 1100 }), 'Only ₹1,000 of this order can still be returned'); eq((await sum(s)).n, 1);
+  has(await track(s, { type: 'return', target: 'o:T1', amount: 400, date: '2026-11-26' }), 'Saved');
+  let m = await sum(s); eq(m.o.T1.out, 60000); eq(m.o.T1.st, 'partReturned'); eq(m.adv, 0); eq(m.net, 60000); has(await s.text('[data-order="T1"] .badge'), 'Partially Returned');
+  has(await s.text('[data-order="T1"] [data-returned]'), '₹400');
+  await track(s, { type: 'return', target: 'o:T1', amount: 600, date: '2026-11-27' });
+  m = await sum(s); eq(m.o.T1.st, 'returned'); eq(m.o.T1.out, 0); eq(m.net, 0); has(await s.text('[data-order="T1"] .badge'), 'Returned');
+  eq(await s.p.locator('[data-return="T1"]').count(), 0);
+  eq((await doOps(s, [['addReturn', { order: 'T1', paise: 100, date: '2026-12-01' }]]))[0].error, 'eReturnNone');
+});
+test('Returning goods that were already paid moves the money to advance (partial, then full)', async s => {
+  await fresh(s); await doOps(s, [['addOrder', { order: 'V1', paise: 100000 }], ['addPayment', { order: 'V1', paise: 100000 }]]);
+  await track(s, { type: 'return', target: 'o:V1', amount: 400, date: '2026-11-26' });
+  let m = await sum(s); eq(m.o.V1.out, 0); eq(m.o.V1.st, 'partReturned'); eq(m.adv, 40000); eq(m.dues, 0); eq(m.net, -40000); eq(m.bal, -40000);
+  await track(s, { type: 'return', target: 'o:V1', amount: 600, date: '2026-11-27' });
+  m = await sum(s); eq(m.o.V1.st, 'returned'); eq(m.adv, 100000); eq(m.net, -100000); eq(m.o.V1.out, 0);
+  has(await s.text('#advance-list'), 'Moved to advance'); eq(await s.text('#advance-card [data-available]'), '₹1,000');
+});
+test('Return of a part-paid order reduces what is owed first and only the excess becomes advance', async s => {
+  await fresh(s); await doOps(s, [['addOrder', { order: 'W1', paise: 100000 }], ['addPayment', { order: 'W1', paise: 30000 }]]);
+  await doOps(s, [['addReturn', { order: 'W1', paise: 50000 }]]); let m = await sum(s); eq(m.o.W1.out, 20000); eq(m.adv, 0); eq(m.net, 20000);
+  await doOps(s, [['addReturn', { order: 'W1', paise: 50000 }]]); m = await sum(s); eq(m.o.W1.out, 0); eq(m.adv, 30000); eq(m.net, -30000);
+});
+test('Refund: never more than the advance; every refund is listed in the history', async s => {
+  await fresh(s); has(await track(s, { type: 'refund', amount: 10, method: 'cash' }).catch(() => 'x'), ''); 
+  await s.go('#c/' + P); const none = await track(s, { type: 'refund', amount: 10, method: 'cash' }); has(none, 'no advance to refund');
+  await track(s, { type: 'payment', target: 'advance', amount: 400, method: 'upi', date: '2026-11-20' });
+  has(await track(s, { type: 'refund', amount: 400.01, method: 'cash' }), 'cannot be more than the advance of ₹400'); eq((await sum(s)).adv, 40000);
+  has(await track(s, { type: 'refund', amount: 150, method: 'cash', date: '2026-11-28', note: 'goods bought elsewhere' }), 'Saved');
+  let m = await sum(s); eq(m.adv, 25000); eq(m.net, -25000); eq(m.bal, -25000);
+  has(await s.text('#advance-list'), 'Refund'); has(await s.text('#advance-list'), 'goods bought elsewhere'); has(await s.text('#advance-list'), '₹150');
+  has(await track(s, { type: 'refund', amount: 250, method: 'bank', date: '2026-11-29' }), 'Saved'); m = await sum(s); eq(m.adv, 0); eq(m.avail, 0);
+  eq(await s.p.locator('#advance-list [data-hist="refund"]').count(), 2); eq(await s.p.locator('[data-do-refund]').count(), 0);
+  has(await track(s, { type: 'refund', amount: 1, method: 'cash' }), 'no advance');
+});
+test('All five order statuses are shown clearly', async s => {
+  await fresh(s);
+  await doOps(s, [['addOrder', { order: 'S1', paise: 10000 }], ['addOrder', { order: 'S2', paise: 10000 }], ['addPayment', { order: 'S2', paise: 4000 }],
+    ['addOrder', { order: 'S3', paise: 10000 }], ['addPayment', { order: 'S3', paise: 10000 }], ['addOrder', { order: 'S4', paise: 10000 }], ['addReturn', { order: 'S4', paise: 3000 }],
+    ['addOrder', { order: 'S5', paise: 10000 }], ['addReturn', { order: 'S5', paise: 10000 }]]);
+  const got = {}; for (const id of ['S1', 'S2', 'S3', 'S4', 'S5']) got[id] = await s.text(`[data-order="${id}"] .badge`);
+  assert.deepStrictEqual(got, { S1: 'Unpaid', S2: 'Part Paid', S3: 'Paid', S4: 'Partially Returned', S5: 'Returned' });
+});
+test('Entries of the order system keep their amount: edit changes date, note and method only', async s => {
+  await fresh(s); await track(s, { type: 'order', order: 'X1', amount: 500, date: '2026-11-20' }); await track(s, { type: 'payment', target: 'o:X1', amount: 100, method: 'cash', date: '2026-11-21' });
+  const id = (await s.ledger()).customers[0].entries[1].id; await s.p.click(`[data-edit="${id}"]`);
+  assert.ok(await s.p.$eval('#amount', n => n.readOnly)); assert.ok(await s.p.isHidden('#target')); assert.ok(await s.p.$eval('input[name=type][value=order]', n => n.disabled));
+  await s.p.fill('#note', 'corrected'); await s.p.selectOption('#method', 'upi'); await s.p.fill('#date', '2026-11-22'); await s.p.click('#entry-save');
+  await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent === 'Saved.');
+  const e = (await s.ledger()).customers[0].entries[1]; eq(e.paise, 10000); eq(e.note, 'corrected'); eq(e.method, 'upi'); eq(e.date, '2026-11-22'); eq(e.order, 'X1');
+  await s.p.click(`[data-edit="${id}"]`); await s.p.fill('#date', '2026-11-10'); await s.p.click('#entry-save'); has(await s.text('#entry-msg'), 'Not changed'); eq((await s.ledger()).customers[0].entries[1].date, '2026-11-22');
+});
+test('Deleting: a payment can go; an order with payments, or money already refunded, cannot; linked parts go together', async s => {
+  await fresh(s); await doOps(s, [['addOrder', { order: 'Y1', paise: 10000 }], ['addPayment', { order: 'Y1', paise: 15000, confirmed: true }]]);
+  let e = (await s.ledger()).customers[0].entries; const order = e[0], pay = e[1], extra = e[2];
+  await s.p.click(`[data-delete="${order.id}"]`); await s.p.click(`[data-delete="${order.id}"]`); has(await s.text('#entry-msg'), 'Not deleted'); eq((await sum(s)).n, 3);
+  await doOps(s, [['addRefund', { paise: 2000 }]]); await s.go('#c/' + P);
+  await s.p.click(`[data-delete="${extra.id}"]`); await s.p.click(`[data-delete="${extra.id}"]`); has(await s.text('#entry-msg'), 'Not deleted'); eq((await sum(s)).n, 4);
+  const ref = (await s.ledger()).customers[0].entries[3]; await s.twice(`[data-delete="${ref.id}"]`); has(await s.text('#entry-msg'), 'Deleted'); eq((await sum(s)).n, 3);
+  await s.twice(`[data-delete="${pay.id}"]`); has(await s.text('#entry-msg'), 'Deleted 2 linked entries'); const m = await sum(s); eq(m.n, 1); eq(m.o.Y1.out, 10000); eq(m.adv, 0);
+});
+test('Old-style entries can still be edited and deleted as before', async s => {
+  await s.demo(); await s.go('#c/9000000101'); const id = (await s.ledger()).customers[0].entries[0].id;
+  await s.p.click(`[data-edit="${id}"]`); await s.p.fill('#note', 'edited'); await s.p.click('#entry-save'); await s.p.waitForFunction(() => document.querySelector('#entry-msg').textContent === 'Saved.');
+  eq((await s.ledger()).customers[0].entries[0].note, 'edited'); eq(await bal(s), '₹670');
+});
+test('Overdue days are not reset by returns or advance moves, only by real payments', async s => {
+  await s.go();
+  const r = await s.p.evaluate(() => { const mk = (seq, type, kind, date, paise) => ({ id: 'a' + seq, seq, type, kind, paise, date, note: '' });
+    const base = [mk(1, 'credit', undefined, '2026-10-01', 10000)];
+    return [window.H.overdueInfo({ entries: [...base, mk(2, 'payment', 'return', '2026-11-20', 1000)] }), window.H.overdueInfo({ entries: [...base, mk(2, 'payment', 'payment', '2026-11-20', 1000)] })]; });
+  eq(r[0].paid, false); eq(r[1].paid, true);
+});
+
+group('Module 2: CSV export and import');
+const SCENE = [['addOrder', { order: 'C1', paise: 100000, date: '2026-11-01' }], ['addOrder', { order: 'C2', paise: 50000, date: '2026-11-02' }],
+  ['addPayment', { order: 'C1', paise: 40000, date: '2026-11-03' }], ['addPayment', { order: 'C1', paise: 90000, method: 'upi', date: '2026-11-04', confirmed: true, note: 'ok, "quoted"' }],
+  ['useAdvance', { order: 'C2', paise: 10000, date: '2026-11-05' }], ['addReturn', { order: 'C2', paise: 20000, date: '2026-11-06' }],
+  ['addPayment', { to: 'previous', paise: 1, date: '2026-11-07' }], ['addRefund', { paise: 5000, method: 'bank', date: '2026-11-08' }]];
+async function scene(s) {
+  await s.import({ customers: [{ name: 'Meena', phone: P, entries: [{ type: 'credit', amount: 250, date: '2026-10-01' }, { type: 'payment', amount: 50, date: '2026-10-02' }] }, { name: 'Zed', phone: '9000000302', entries: [{ type: 'credit', amount: 10, date: '2026-10-01' }] }] });
+  await s.go('#c/' + P); const r = await doOps(s, SCENE.slice(0, 6).concat([['addPayment', { to: 'previous', paise: 5000, date: '2026-11-07' }], ['addRefund', { paise: 5000, method: 'bank', date: '2026-11-08' }]]));
+  return r;
+}
+test('CSV export: one row per entry, oldest first, balances are the balances AFTER each row, last row is final', async s => {
+  const r = await scene(s); assert.ok(r.every(x => !x || !x.error), JSON.stringify(r));
+  await s.go('#/admin/ledger'); const d = await s.download('#export-csv'); const rows = d.body.replace('﻿', '').split('\r\n').map(l => l.slice(1, -1).split('","'));
+  const head = rows[0], col = n => head.indexOf(n), mine = rows.filter(x => x[1] === P);
+  eq(mine.length, 12); assert.deepStrictEqual(mine.map(x => x[col('Row type')]).slice(0, 4), ['Credit', 'Payment', 'Order', 'Order']);
+  eq(mine[0][col('Customer Outstanding')], '250.00'); eq(mine[1][col('Customer Outstanding')], '200.00');
+  const o1 = mine.find(x => x[col('Order ID')] === 'C1' && x[col('Row type')] === 'Order'); eq(o1[col('Ordered amount')], '1000.00'); eq(o1[col('Order Outstanding')], '1000.00'); eq(o1[col('Payment status')], 'Unpaid'); eq(o1[col('Order date')], '2026-11-01');
+  const pays = mine.filter(x => x[col('Row type')] === 'Payment' && x[col('Order ID')] === 'C1'); eq(pays.length, 2); eq(pays[0][col('Amount paid')], '400.00'); eq(pays[0][col('Order Outstanding')], '600.00'); eq(pays[0][col('Payment status')], 'Part Paid');
+  eq(pays[0][col('Transaction date')], '2026-11-03'); eq(pays[0][col('Order date')], '2026-11-01'); eq(o1[col('Amount paid')], '');
+  const ids = mine.map(x => x[col('Entry ID')]); eq(new Set(ids).size, ids.length); assert.ok(ids.every(Boolean));
+  const last = mine.at(-1), c = await sum(s); eq(last[col('Row type')], 'Refund'); eq(last[col('Customer Outstanding')], (c.dues / 100).toFixed(2)); eq(last[col('Customer Advance')], (c.adv / 100).toFixed(2));
+  const sumOrdered = mine.reduce((a, x) => a + (+x[col('Ordered amount')] || 0), 0); eq(sumOrdered, 1500);
+  has(await s.text('#ledger-view'), 'AFTER that row');
+});
+test('CSV round trip with orders, partial payments, advance, returns and refunds: no duplicates, no double counting, same file again', async s => {
+  await scene(s); const before = await s.ledger(), m0 = await sum(s), total = await s.text('#total-outstanding').catch(() => null);
+  await s.go('#/admin/ledger'); const first = await s.download('#export-csv');
+  await s.p.fill('#import-box', first.body); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'replace'); await s.p.click('#import-go');
+  has(await s.text('#import-msg'), 'Imported'); const after = await s.ledger();
+  eq(after.customers.length, 2); eq(after.customers[0].entries.length, before.customers[0].entries.length);
+  const strip = l => l.customers.map(c => [c.phone, c.entries.map(e => [e.id, e.type, e.paise, e.date, e.note, e.kind || e.type, e.order, e.pocket, e.method, e.link])]);
+  assert.deepStrictEqual(strip(after), strip(before)); assert.deepStrictEqual(await sum(s), m0);
+  eq((await s.download('#export-csv')).body, first.body);
+  await s.p.fill('#import-box', first.body); await s.p.click('#import-go'); await s.p.click('#import-go'); eq((await sum(s)).n, m0.n); assert.deepStrictEqual(await sum(s), m0);
+});
+test('Backup JSON round trip keeps every new field', async s => {
+  await scene(s); const before = await s.ledger(); const b = await s.p.evaluate(() => window.H.fullBackup());
+  await s.p.evaluate(() => localStorage.clear()); await s.p.reload(); await s.import(b); has(await s.text('#import-msg'), 'Imported'); const after = await s.ledger();
+  assert.deepStrictEqual(after.customers.map(c => c.entries), before.customers.map(c => c.entries));
+});
+async function csvCase(s, rows, expect) {
+  const head = 'Customer name,Phone,Order ID,Order date,Transaction date,Row type,Pocket,Amount,Ordered amount,Amount paid,Payment method,Order Outstanding,Customer Outstanding,Customer Advance,Payment status,Note,Entry ID,Link ID\n';
+  const before = await s.raw(); const msg = await s.import(head + rows.join('\n')); has(msg, expect); eq(await s.raw(), before);
+}
+test('CSV import errors name the row and change nothing (unknown order, bad pocket, wrong balances, duplicate Entry ID, and more)', async s => {
+  await s.demo();
+  const A = 'Asha,9000000001', ord = ',2026-11-01,2026-11-01,Order,Order,100,100,,,100,100,0,Unpaid,,e1,';
+  await csvCase(s, [`${A},NOPE,,2026-11-02,Payment,Order,10,,10,cash,,,,,,e2,`], 'no Order NOPE');
+  await csvCase(s, [`${A},K9,2026-11-01,2026-11-01,Order,Earlier,100,,,,,,,,,e1,`], 'do not agree');
+  await csvCase(s, [`${A},K9,2026-11-01,2026-11-01,Gift,Order,100,,,,,,,,,e1,`], 'Row type must be');
+  await csvCase(s, [`${A},K1${ord}`, `${A},K1,2026-11-01,2026-11-02,Payment,Order,10,,10,cash,90,100,0,Part Paid,,e1,`], 'appears twice');
+  await csvCase(s, [`${A},K1${ord}`, `${A},K1,2026-11-01,2026-11-02,Payment,Order,10,,10,cash,50,60,0,Part Paid,,e2,`], 'balances written on this row do not match');
+  await csvCase(s, [`${A},K1${ord}`, `${A},K1,2026-11-01,2026-10-30,Payment,Order,10,,10,cash,,,,,,e2,`], 'dated before');
+  await csvCase(s, [`${A},K1${ord}`, `${A},K1,2026-11-01,2026-11-02,Payment,Order,500,,500,cash,,,,,,e2,`], 'paid more than its amount');
+  await csvCase(s, [`${A},K1${ord}`, `${A},K1,2026-11-01,2026-11-02,Return,Order,500,,,,,,,,,e2,`], 'returned than was ordered');
+  await csvCase(s, [`${A},,,2026-11-02,Refund,Advance,10,,,cash,,,,,,e2,`], 'bigger than the advance');
+  await csvCase(s, [`${A},K1${ord}`, `Bob,9000000002,K1,2026-11-01,2026-11-02,Order,Order,5,5,,,,,,,,e2,`], 'already used');
+  await csvCase(s, [`${A},K1,2026-11-01,2026-11-01,Order,Order,100,100,,cheese,,,,,,e1,`], 'payment method');
+  await csvCase(s, [`${A},K1,2026-11-01,soon,Order,Order,100,100,,,,,,,,e1,`], 'CSV line 2');
+});
+test('CSV import: ambiguous day-first dates still need the second tap; rows without balances or Entry IDs are accepted', async s => {
+  const head = 'Customer name,Phone,Order ID,Order date,Transaction date,Row type,Pocket,Amount\n';
+  await s.go('#/admin/ledger'); await s.p.fill('#import-box', head + 'Asha,9000000001,A1,,03/04/2026,Order,Order,100\nAsha,9000000001,A1,,25/04/2026,Payment,Order,40');
+  await s.p.click('#import-go'); has(await s.text('#import-msg'), '03/04/2026 → 3 Apr 2026'); eq(await s.ledger(), null); await s.p.click('#import-go');
+  const e = (await s.ledger()).customers[0].entries; eq(e[0].date, '2026-04-03'); eq(e.length, 2); assert.notStrictEqual(e[0].id, e[1].id); eq(e[1].kind, 'payment');
+  eq((await s.p.evaluate(() => window.H.model.summary(window.H.ledger.data.customers[0]).orders[0].outstanding)), 6000);
+});
+test('Old-format CSV files (Name, Phone, Date, Type, Amount) still import unchanged', async s => {
+  const msg = await s.import('Name,Phone,Date,Type,Amount,Note,Customer balance\nAsha,9000000001,2026-11-01,credit,100,,60\nAsha,9000000001,2026-11-02,payment,40,,60'); has(msg, 'Imported');
+  eq((await s.p.evaluate(() => window.H.model.summary(window.H.ledger.data.customers[0]).earlier)), 6000);
+});
+
+group('Module 2: customer and shopkeeper together');
+test('Customer orders on credit; shopkeeper delivers; partial payments and an extra payment are tracked against that Order ID', async s => {
+  await s.demo(); await addToCart(s, 'demo-atta'); await checkoutWith(s, { pay: 'credit', name: 'Lata', phone: '9000000601' }); await s.p.waitForSelector('.success');
+  const id = (await s.store()).orders.at(-1).id, no = (await s.store()).orders.at(-1).no; await s.go('#/admin/orders'); await s.twice(`[data-deliver="${id}"]`);
+  const e = (await s.ledger()).customers.find(c => c.phone === '9000000601').entries; eq(e.length, 1); eq(e[0].order, String(no)); eq(e[0].kind, 'order'); eq(e[0].orderId, id);
+  await s.go('#c/9000000601'); eq(await s.text(`[data-order="${no}"] .badge`), 'Unpaid');
+  await track(s, { type: 'payment', target: 'o:' + no, amount: 100, method: 'cash' }); eq(await s.text(`[data-order="${no}"] .badge`), 'Part Paid');
+  await track(s, { type: 'payment', target: 'o:' + no, amount: 165, method: 'upi' }); eq(await s.text(`[data-order="${no}"] .badge`), 'Paid'); eq(await bal(s), '₹0');
+  const st = await s.store(); eq(st.orders.at(-1).status, 'delivered'); eq((await s.ledger()).customers.find(c => c.phone === '9000000601').entries.filter(x => x.kind === 'order').length, 1);
+});
+test('Ledger order using a store order number is given its own ID when delivered (no clash)', async s => {
+  await s.demo(); await s.go('#c/9000000102'); await track(s, { type: 'order', order: '1005', amount: 10 });
+  await s.go('#/admin/orders'); await s.twice('[data-deliver="demo-order-5"]');
+  const all = (await s.ledger()).customers.flatMap(c => c.entries).filter(e => e.kind === 'order').map(e => e.order); eq(all.length, 2); eq(new Set(all).size, 2);
+});
+test('Payments against old store orders delivered before this version stay in the earlier pocket (nothing re-labelled)', async s => {
+  await s.demo(); await s.go('#c/9000000101'); const entries = (await s.ledger()).customers[0].entries; assert.ok(entries.every(e => !e.kind && !e.order));
+  eq((await sum(s, '9000000101')).earlier, 67000);
+});
+
+group('Module 2: layout and language');
+test('Customer page with orders, advance and refunds fits 375px and 320px in English, Hindi and Telugu', async s => {
+  await fresh(s); await doOps(s, SCENE.slice(0, 6).concat([['addPayment', { to: 'advance', paise: 30000 }]]));
+  for (const lang of ['en', 'hi', 'te']) for (const w of [375, 320]) {
+    await s.p.setViewportSize({ width: w, height: 760 }); await s.p.evaluate(l => { localStorage.setItem('hisaab.lang', l); }, lang); await s.p.reload(); await s.p.waitForSelector('#orders-list [data-order]');
+    const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, clipped: [...document.querySelectorAll('#customer .tile, #customer .order, #customer .badge, #customer button')].filter(n => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).overflow !== 'visible').length }));
+    eq(r.over <= 0, true, `${lang} ${w}: sideways scroll ${r.over}`); eq(r.clipped, 0, `${lang} ${w} clipped`);
+  }
+});
+test('Hindi and Telugu show statuses, tiles and form choices in their own language', async s => {
+  await fresh(s); await doOps(s, [['addOrder', { order: 'L1', paise: 10000 }], ['addPayment', { order: 'L1', paise: 4000 }]]);
+  for (const [lang, word] of [['hi', 'आंशिक भुगतान'], ['te', 'కొంత చెల్లింపు']]) {
+    await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang); await s.p.reload(); await s.p.waitForSelector('[data-order="L1"]');
+    has(await s.text('[data-order="L1"] .badge'), word); await s.p.check('input[value=payment]', { force: true }); assert.ok(!/[A-Za-z]{4,}/.test((await s.text('#target-row label')).replace(/UPI/g, '')));
+  }
+});
+
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];
@@ -855,7 +1190,7 @@ test('All three languages have every text key with matching placeholders', async
   browser = await chromium.launch();
   const only = process.argv[2];
   for (const t of tests) {
-    if (only && !t.name.toLowerCase().includes(only.toLowerCase())) continue;
+    if (only && !(t.area + ' ' + t.name).toLowerCase().includes(only.toLowerCase())) continue;
     const s = await session(); s.p.setDefaultTimeout(8000);
     let error = '';
     try { await t.fn(s); } catch (e) { error = e.message.split('\n').slice(0, 14).join('\n'); }

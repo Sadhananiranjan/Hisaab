@@ -44,14 +44,30 @@ function renderHome() {
 }
 
 /* ---------- one customer ---------- */
+const M = H.model;
+const rowLabel = e => {
+  const r = M.read(e);
+  if (r.kind === 'adjustment' && e.type === 'payment' && r.pocket === 'advance') return t('row_toAdvance');
+  if (r.kind === 'adjustment' && e.type === 'credit' && r.order) return t('row_fromOrder');
+  return t('row_' + M.rowType(e));
+};
+const statusBadge = s => el('span', { class: 'badge st-' + s, 'data-status': s }, t('st_' + s));
+const methodText = m => (m ? t('m_' + m) : '');
+
 function renderCustomer() {
-  const c = current();
+  const c = current(), s = M.summary(c);
   $('cust-head').setAttribute('data-customer', c.phone);
   $('cust-head').replaceChildren(
     el('div', { class: 'open' },
       el('span', { class: 'who' }, el('strong', {}, c.name), el('span', { class: 'muted' }, c.phone)),
       balanceBlock(balanceOf(c))),
     el('div', { class: 'actions' }, remindButton(c)));
+  const tile = (key, value, attr) => el('div', { class: 'tile' }, el('span', { class: 'muted' }, t(key)), el('strong', { [attr]: '' }, money(value)));
+  $('money-card').replaceChildren(el('h2', {}, t('moneyTitle')),
+    el('div', { class: 'tiles' }, tile('dues', s.dues, 'data-dues'), tile('advTile', s.advance, 'data-adv'), tile('netBal', s.net, 'data-net')),
+    el('p', { class: 'muted' }, t('moneyRule')),
+    s.orders.length && s.earlier !== 0 ? el('p', { class: 'muted', 'data-earlier': '' }, t('earlierLine', { amt: money(s.earlier) })) : null);
+  renderOrders(c, s);
   const sorted = [...c.entries].sort(H.newestFirst);
   $('entries').replaceChildren(...(sorted.length ? sorted.map(entryRow) : [el('li', { class: 'muted' }, t('noEntries'))]));
   $('delete-customer').replaceChildren(H.confirmButton(t('delCustomer'), { id: 'cust-delete' }, deleteCustomer));
@@ -59,25 +75,62 @@ function renderCustomer() {
   syncEntryForm();
 }
 
+const bySeqAsc = (a, b) => a.seq - b.seq;
+function historyRow(e) {
+  const r = M.read(e);
+  const bits = [H.niceDate(e.date), rowLabel(e), methodText(r.method), e.note].filter(Boolean);
+  return el('li', { class: 'hist', 'data-hist': M.rowType(e) }, el('span', {}, bits.join(' · ')), el('span', { class: 'amt' }, money(e.paise)));
+}
+function renderOrders(c, s) {
+  const orders = [...s.orders].sort((a, b) => b.date.localeCompare(a.date) || (a.id < b.id ? 1 : -1));
+  $('orders-card').hidden = !orders.length;
+  const line = (key, value, attr) => el('div', {}, el('span', { class: 'muted' }, t(key)), el('strong', { [attr]: '' }, money(value)));
+  $('orders-list').replaceChildren(...orders.map(o => el('li', { class: 'row order', 'data-order': o.id },
+    el('div', { class: 'entry' },
+      el('div', { class: 'who' }, el('strong', {}, t('orderN', { id: o.id })), el('span', { class: 'muted' }, t('orderedOn', { date: H.niceDate(o.date) }))),
+      statusBadge(o.status)),
+    el('div', { class: 'figs' }, line('ordered', o.ordered, 'data-ordered'), o.returned ? line('returned', o.returned, 'data-returned') : null,
+      line('paid', o.paid, 'data-paid'), line('outstanding', Math.max(0, o.outstanding), 'data-outstanding')),
+    el('ul', { class: 'history' }, ...[...o.entries].sort(bySeqAsc).map(historyRow)),
+    el('div', { class: 'actions' },
+      o.outstanding > 0 ? el('button', { type: 'button', class: 'ghost', 'data-add-payment': o.id, onclick: () => prefill('payment', o.id) }, t('addPayment')) : null,
+      o.outstanding > 0 && s.available > 0 ? el('button', { type: 'button', class: 'ghost', 'data-use-advance': o.id, onclick: () => prefill('useadv', o.id) }, t('tUseAdv')) : null,
+      o.ordered - o.returned > 0 ? el('button', { type: 'button', class: 'ghost', 'data-return': o.id, onclick: () => prefill('return', o.id) }, t('tReturn')) : null))));
+  /* Advance money and every refund, in one place. */
+  const money2 = c.entries.filter(e => { const r = M.read(e); return r.pocket === 'advance' || r.kind === 'refund' || (r.kind === 'adjustment' && r.pocket !== 'order' && e.type === 'credit' && !r.order); });
+  $('advance-card').hidden = !money2.length && !s.available;
+  $('advance-list').replaceChildren(
+    el('li', { class: 'row' }, el('div', { class: 'entry' }, el('strong', {}, t('advAvail')), el('strong', { 'data-available': '' }, money(s.available)))),
+    ...money2.sort((a, b) => b.seq - a.seq).map(e => historyRow(e)),
+    s.available > 0 ? el('li', { class: 'actions' }, el('button', { type: 'button', class: 'ghost', 'data-do-refund': '', onclick: () => prefill('refund') }, t('tRefund'))) : null);
+}
+
 function entryRow(e) {
   const remove = H.confirmButton(t('del'), { 'data-delete': e.id }, () => {
     const next = H.ledger.copy();
     const c = next.customers.find(x => x.phone === currentPhone);
     if (!c) return;
-    c.entries = c.entries.filter(x => x.id !== e.id);
+    const target = c.entries.find(x => x.id === e.id);
+    let count = 1;
+    try { count = target ? M.remove(next, c, target) : 0; }
+    catch (err) { if (err instanceof H.AppError) { H.render(); return say('entry-msg', H.errorText(err), true); } throw err; }
     const error = H.ledger.commit(next);
     if (error) { H.render(); return say('entry-msg', errorKey(error), true); }
     if (editingId === e.id) resetEntryForm();
     H.render();
-    say('entry-msg', t('deleted'), false);
+    say('entry-msg', count > 1 ? t('deletedMany', { n: count }) : t('deleted'), false);
   });
   const shot = e.shot ? el('button', { type: 'button', class: 'shot-btn', 'aria-label': t('viewShot'), onclick: ev => openViewer(e.shot, ev.currentTarget) },
     el('img', { 'data-shot': '', src: e.shot, alt: t('shotAlt') })) : null;
-  return el('li', { class: 'row', 'data-entry': e.type },
+  const r = M.read(e);
+  return el('li', { class: 'row', 'data-entry': e.type, 'data-kind': M.rowType(e) },
     el('div', { class: 'entry' },
-      el('div', { class: 'who' }, el('strong', {}, t(e.type === 'credit' ? 'cShort' : 'pShort')),
+      el('div', { class: 'who' }, el('strong', {}, rowLabel(e)),
         el('span', { class: 'muted' }, H.niceDate(e.date) + (e.note ? ' · ' + e.note : '')),
-        e.orderId ? el('span', { class: 'tag' }, t('fromOrder')) : null),
+        r.order ? el('span', { class: 'tag' }, t('orderN', { id: r.order })) : null,
+        r.pocket === 'advance' ? el('span', { class: 'tag' }, t('advTile')) : null,
+        r.method ? el('span', { class: 'tag' }, methodText(r.method)) : null,
+        e.orderId && !r.order ? el('span', { class: 'tag' }, t('fromOrder')) : null),
       el('span', { class: 'amt ' + (e.type === 'credit' ? 'due' : 'paid') }, (e.type === 'credit' ? '+ ' : '− ') + money(e.paise))),
     shot,
     el('div', { class: 'actions' }, el('button', { type: 'button', class: 'ghost', 'data-edit': e.id, onclick: () => startEdit(e) }, t('edit')), remove));
@@ -103,38 +156,89 @@ H.closeViewer = () => {
 const form = $('entry-form');
 const chosenType = () => form.elements.type.value;
 const editedEntry = () => { const c = current(); return c && c.entries.find(e => e.id === editingId); };
+const token = () => 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+let submitId = token(), confirmSig = '';
+const trackedType = e => { const k = M.read(e).kind; return k === 'adjustment' ? 'adj' : k === 'credit' ? 'credit' : k; };
+const setType = v => form.querySelectorAll('input[name=type]').forEach(r => { r.checked = r.value === v; });
+
+/* Rebuilds a list only if its choices changed, so a dropdown being used keeps its focus. */
+function setOptions(select, opts) {
+  const same = [...select.options].map(o => o.value + '|' + o.textContent).join('\n') === opts.map(o => o[0] + '|' + o[1]).join('\n');
+  if (same) return;
+  const keep = select.value;
+  select.replaceChildren(...opts.map(([v, l]) => el('option', { value: v }, l)));
+  select.value = opts.some(o => o[0] === keep) ? keep : opts[0][0];
+}
+function fillMethod(withBlank) {
+  const keep = $('method').value;
+  setOptions($('method'), [...(withBlank ? [['', '—']] : []), ...M.METHODS.map(m => [m, t('m_' + m)])]);
+  if (!keep && !withBlank) $('method').value = 'cash';
+}
+/* The list of places a payment, return or advance can go. */
+function fillTarget(type) {
+  const c = current();
+  if (!c) return;
+  const s = M.summary(c);
+  const opts = [['', t(type === 'return' ? 'chooseOrder' : 'chooseWhere')]];
+  const due = s.orders.filter(o => o.outstanding > 0).map(o => ['o:' + o.id, t('optOrder', { id: o.id, amt: money(o.outstanding) })]);
+  if (type === 'payment') opts.push(...due, ['previous', t('optPrevious', { amt: money(Math.max(0, s.earlier)) })], ['advance', t('optAdvance')]);
+  else if (type === 'useadv') opts.push(...due, ['previous', t('optPrevious', { amt: money(Math.max(0, s.earlier)) })]);
+  else if (type === 'return') s.orders.filter(o => o.ordered - o.returned > 0).forEach(o => opts.push(['o:' + o.id, t('optReturn', { id: o.id, amt: money(o.net) })]));
+  setOptions($('target'), opts);
+  $('target-label').textContent = t({ return: 'returnFor', useadv: 'useAdvOn' }[type] || 'payFor');
+}
 function syncEntryForm() {
   const editing = editedEntry();
-  const payment = chosenType() === 'payment';
+  const tracked = !!(editing && M.tracked(editing));
+  const type = tracked ? trackedType(editing) : chosenType();
+  const payment = type === 'payment';
   const saved = !!(editing && editing.shot);
+  form.querySelectorAll('[data-new-only]').forEach(l => { l.hidden = !!editing; });
+  form.querySelectorAll('input[name=type]').forEach(r => { r.disabled = tracked; });
+  $('amount').readOnly = tracked;
+  $('order-id-row').hidden = !!editing || type !== 'order';
+  $('target-row').hidden = !!editing || !['payment', 'return', 'useadv'].includes(type);
+  $('method-row').hidden = !(payment || type === 'refund');
+  fillMethod(!!editing);
+  if (!editing) { fillTarget(type); $('method').value = $('method').value || 'cash'; }
+  $('type-help').textContent = tracked ? t('trackedEditHelp') : editing ? '' : t('help_' + type);
   /* Stay visible while a saved screenshot is at stake, so it is never dropped silently. */
   $('shot-wrap').hidden = !payment && !saved;
   $('shot-pick').hidden = !payment;
   $('remove-shot-wrap').hidden = !saved;
   $('entry-title').textContent = t(editingId ? 'editEntry' : 'newEntry');
-  $('entry-save').textContent = t(editingId ? 'update' : 'saveEntry');
+  $('entry-save').textContent = confirmSig ? t('confirmExtra') : t(editingId ? 'update' : 'saveEntry');
   $('edit-cancel').hidden = !editingId;
 }
 function resetEntryForm() {
   H.clearReading();
-  editingId = null; editingSnapshot = '';
+  editingId = null; editingSnapshot = ''; confirmSig = ''; submitId = token();
   form.reset();
   $('date').value = H.today();
   $('date').max = H.today();
   $('entry-msg').textContent = '';
   syncEntryForm();
 }
+function prefill(type, order) {
+  resetEntryForm();
+  setType(type);
+  syncEntryForm();
+  if (order) $('target').value = 'o:' + order;
+  $('amount').focus();
+  $('entry-title').scrollIntoView({ block: 'start' });
+}
 function startEdit(e) {
   resetEntryForm();
   editingId = e.id;
   editingSnapshot = JSON.stringify(e);
-  form.elements.type.value = e.type;
+  if (M.tracked(e)) setType(trackedType(e)); else form.elements.type.value = e.type;
   $('amount').value = String(e.paise / 100);
   $('date').value = e.date;
   /* An older entry may carry a later date (imported data); do not block editing it. */
   if (e.date > H.today()) $('date').max = e.date;
   $('note').value = e.note;
   renderCustomer();
+  $('method').value = M.read(e).method;
   $('entry-title').scrollIntoView({ block: 'start' });
 }
 
@@ -142,16 +246,26 @@ let saving = false;
 form.addEventListener('submit', async ev => {
   ev.preventDefault();
   if (saving) return;
-  const phone = currentPhone, id = editingId, snapshot = editingSnapshot, type = chosenType();
-  const paise = H.parseAmount($('amount').value);
-  const date = $('date').value, note = $('note').value.trim();
+  const phone = currentPhone, id = editingId, snapshot = editingSnapshot;
+  const before = editedEntry();
+  const tracked = !!(before && M.tracked(before));
+  const type = tracked ? null : chosenType();
+  const paise = tracked ? before.paise : H.parseAmount($('amount').value);
+  const date = $('date').value, note = $('note').value.trim(), method = $('method').value;
+  const target = $('target').value, orderText = $('order-id').value.trim();
   if (paise === null) return say('entry-msg', t('eAmount'), true);
   if (!H.validDate(date)) return say('entry-msg', t('eDate'), true);
-  const before = editedEntry();
   if (date > H.today() && !(before && before.date === date)) return say('entry-msg', t('eFuture'), true);
-  const file = type === 'payment' ? $('shot-input').files[0] : null;
+  if (!id) {
+    if (type === 'order' && !M.validOrderId(orderText)) return say('entry-msg', t('eOrderId'), true);
+    if (type === 'payment' && !target) return say('entry-msg', t('ePayTo'), true);
+    if ((type === 'return' || type === 'useadv') && !target) return say('entry-msg', t(type === 'return' ? 'eChooseOrder' : 'ePayTo'), true);
+  }
+  const wantsShot = tracked ? before.type === 'payment' : type === 'payment';
+  const file = wantsShot ? $('shot-input').files[0] : null;
   const removeShot = !!id && $('remove-shot').checked;
-  if (type !== 'payment' && before && before.shot && !removeShot) return say('entry-msg', t('eKeepShot'), true);
+  if (!wantsShot && before && before.shot && !removeShot) return say('entry-msg', t('eKeepShot'), true);
+  const sig = JSON.stringify([phone, submitId, type, target, paise, date, method, note, orderText, H.ledger.raw]);
   saving = true; $('entry-save').disabled = true;
   try {
     let shot = null;
@@ -168,14 +282,35 @@ form.addEventListener('submit', async ev => {
       resetEntryForm(); H.render();
       return say('entry-msg', t('eEntryChanged'), true);
     }
-    if (!entry) {
-      next.seq += 1;
-      entry = { id: 'e' + next.seq, seq: next.seq, shot: null };
-      c.entries.push(entry);
+    const where = target.startsWith('o:') ? target.slice(2) : '';
+    try {
+      if (id && tracked) {
+        M.editTracked(next, c, entry, { date, note, method });
+        if (shot) entry.shot = shot; else if (removeShot) entry.shot = null;
+      } else if (id) {
+        M.guard(c, () => {
+          Object.assign(entry, { type, paise, date, note });
+          if (type === 'payment' && method) entry.method = method; else delete entry.method;
+          if (shot) entry.shot = shot; else if (removeShot) entry.shot = null;
+        }, 'eEditBreaks');
+      } else if (type === 'credit') {
+        if (next.customers.some(x => x.entries.some(e => e.id === submitId))) throw new H.AppError('eDupSubmit');
+        next.seq += 1;
+        c.entries.push({ id: submitId, seq: next.seq, type, paise, date, note, shot: null });
+      } else if (type === 'order') M.addOrder(next, c, { order: orderText, date, paise, note, id: submitId });
+      else if (type === 'payment') {
+        const res = M.addPayment(next, c, { order: where, to: where ? '' : target, paise, date, method, note, shot, id: submitId, confirmed: confirmSig === sig });
+        if (res.confirm) {
+          confirmSig = sig; syncEntryForm();
+          return say('entry-msg', t('confirmExtraMsg', { extra: money(res.confirm.extra), out: money(res.confirm.out), order: res.confirm.order }), true);
+        }
+      } else if (type === 'return') M.addReturn(next, c, { order: where, paise, date, note, id: submitId });
+      else if (type === 'refund') M.addRefund(next, c, { paise, date, method, note, id: submitId });
+      else if (type === 'useadv') M.useAdvance(next, c, { order: where, to: where ? '' : target, paise, date, note, id: submitId });
+    } catch (e) {
+      if (e instanceof H.AppError) { confirmSig = ''; syncEntryForm(); return say('entry-msg', H.errorText(e), true); }
+      throw e;
     }
-    Object.assign(entry, { type, paise, date, note });
-    if (shot) entry.shot = shot;
-    else if (removeShot) entry.shot = null;
     const error = H.ledger.commit(next);
     if (error) { H.render(); return say('entry-msg', errorKey(error), true); }
     if (currentPhone === phone) { resetEntryForm(); H.render(); say('entry-msg', t('saved'), false); }
@@ -186,15 +321,18 @@ form.addEventListener('submit', async ev => {
 });
 form.addEventListener('change', ev => {
   if (ev.target.id === 'shot-input') {
-    if (ev.target.files.length) { form.elements.type.value = 'payment'; H.readShot(ev.target.files[0]); }
+    if (ev.target.files.length) { setType('payment'); H.readShot(ev.target.files[0]); }
     else H.clearReading();
   }
   if (ev.target.name === 'type') {
     if (chosenType() !== 'payment') H.clearReading();
     else if ($('shot-input').files.length) H.readShot($('shot-input').files[0]);
+    $('entry-msg').textContent = '';
   }
+  confirmSig = '';
   syncEntryForm();
 });
+form.addEventListener('input', () => { if (confirmSig) { confirmSig = ''; syncEntryForm(); } });
 $('amount').addEventListener('input', H.forgetAutoAmount);
 $('edit-cancel').addEventListener('click', () => { resetEntryForm(); H.render(); });
 

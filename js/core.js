@@ -162,7 +162,7 @@ H.overdueInfo = c => {
     let paidToday = false;
     for (; i < past.length && past[i].date === day; i++) {
       balance += past[i].type === 'credit' ? past[i].paise : -past[i].paise;
-      if (past[i].type === 'payment') paidToday = true;
+      if (past[i].type === 'payment' && (!H.model || H.model.read(past[i]).kind === 'payment')) paidToday = true;
     }
     if (balance <= 0) { start = null; lastPay = null; }
     else { if (start === null) start = day; if (paidToday) lastPay = day; }
@@ -406,6 +406,7 @@ function parseLedgerCsv(text, current) {
 H.parseImport = text => {
   const body = String(text).replace(/^﻿/, '').trim();
   if (!body) throw new AppError('iNothing');
+  if (H.model && H.model.isTrackedCsv(body)) return { kind: 'csv', ...H.model.parseCsv(body, H.ledger.data) };
   if (/^"?name"?\s*[,;\t]/i.test(body)) return { kind: 'csv', ...parseLedgerCsv(body, H.ledger.data) };
   if (!/^[[{]/.test(body)) throw new AppError('iUnknownFormat');
   const raw = parseJson(body);

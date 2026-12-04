@@ -223,7 +223,8 @@ H.deliverOrder = id => {
     let c = db.customers.find(x => x.phone === order.customer.phone);
     if (!c) { c = { name: order.customer.name, phone: order.customer.phone, entries: [] }; db.customers.push(c); }
     db.seq += 1;
-    c.entries.push({ id: 'e' + db.seq, seq: db.seq, type: 'credit', paise: order.total, date: today(), note: H.t('orderNote', { no: order.no }), shot: null, orderId: id });
+    const taken = db.customers.some(x => x.entries.some(e => e.order === String(order.no)));
+    c.entries.push({ id: 'e' + db.seq, seq: db.seq, type: 'credit', kind: 'order', order: taken ? order.no + '-' + id : String(order.no), paise: order.total, date: today(), note: H.t('orderNote', { no: order.no }), shot: null, orderId: id });
     fail(H.ledger.commit(db));
     posted = true;
   }

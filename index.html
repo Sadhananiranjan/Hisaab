@@ -100,6 +100,7 @@
           <button type="button" id="export-csv" class="ghost" data-t="csv"></button>
           <button type="button" id="export-json" class="ghost" data-t="downloadBackup"></button>
         </div>
+        <p class="muted" data-t="csvDefine"></p>
         <p id="export-msg" class="msg" role="status"></p>
       </section>
     </div>
@@ -108,17 +109,45 @@
       <a href="#/admin/ledger" class="btn ghost back" data-t="back"></a>
       <section class="card" id="cust-head"></section>
 
+      <section class="card" id="money-card"></section>
+      <section class="card" id="orders-card" hidden>
+        <h2 data-t="ordersTitle"></h2>
+        <ul id="orders-list"></ul>
+      </section>
+      <section class="card" id="advance-card" hidden>
+        <h2 data-t="advanceTitle"></h2>
+        <p class="muted" data-t="advanceHelp"></p>
+        <ul id="advance-list"></ul>
+      </section>
+
       <section class="card">
         <h2 id="entry-title"></h2>
         <form id="entry-form" novalidate>
-          <div class="seg">
-            <label><input type="radio" name="type" value="credit" checked><span data-t="credit"></span></label>
+          <div class="seg three" id="type-seg">
+            <label><input type="radio" name="type" value="credit" checked><span data-t="tCredit"></span></label>
             <label><input type="radio" name="type" value="payment"><span data-t="payment"></span></label>
+            <label data-new-only><input type="radio" name="type" value="order"><span data-t="tOrder"></span></label>
+            <label data-new-only><input type="radio" name="type" value="return"><span data-t="tReturn"></span></label>
+            <label data-new-only><input type="radio" name="type" value="refund"><span data-t="tRefund"></span></label>
+            <label data-new-only><input type="radio" name="type" value="useadv"><span data-t="tUseAdv"></span></label>
+          </div>
+          <p id="type-help" class="muted"></p>
+          <div id="order-id-row" hidden>
+            <label for="order-id" data-t="orderIdLabel"></label>
+            <input id="order-id" maxlength="30" autocomplete="off">
+          </div>
+          <div id="target-row" hidden>
+            <label for="target" id="target-label"></label>
+            <select id="target"></select>
           </div>
           <label for="amount" data-t="amount"></label>
           <input id="amount" inputmode="decimal" autocomplete="off">
           <label for="date" data-t="date"></label>
           <input id="date" type="date">
+          <div id="method-row" hidden>
+            <label for="method" data-t="methodLabel"></label>
+            <select id="method"></select>
+          </div>
           <label for="note" data-t="note"></label>
           <input id="note" autocomplete="off" maxlength="200">
           <div id="shot-wrap">
@@ -169,6 +198,8 @@
 
 <script src="js/i18n.js"></script>
 <script src="js/core.js"></script>
+<script src="js/model.js"></script>
+<script src="js/i18n-ledger.js"></script>
 <script src="js/ocr.js"></script>
 <script src="js/art.js"></script>
 <script src="js/store.js"></script>

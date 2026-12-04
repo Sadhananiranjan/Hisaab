@@ -204,3 +204,19 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 }
 @media (max-width:480px) { header { position:static; } }
 @media (prefers-reduced-motion: no-preference) { .product, .categories a { transition:transform .15s ease; } .product:hover, .categories a:hover { transform:translateY(-3px); } }
+
+/* Orders, payments and advance (Module 2) */
+.tiles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.tile { border:1px solid var(--line); border-radius:12px; padding:8px; display:flex; flex-direction:column; min-width:0; background:var(--soft); }
+.tile span { font-size:.78rem; line-height:1.25; }
+.tile strong { font-size:1.05rem; overflow-wrap:anywhere; }
+.order .figs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; margin:8px 0; }
+.order .figs div { display:flex; justify-content:space-between; gap:6px; }
+.order .history { border-top:1px dashed var(--line); padding-top:6px; }
+.hist { display:flex; justify-content:space-between; gap:10px; font-size:.88rem; padding:3px 0; }
+.hist span:first-child { min-width:0; overflow-wrap:anywhere; }
+.badge.st-unpaid { background:transparent; border:1px solid var(--due); color:var(--due); }
+.badge.st-partPaid { background:var(--amber-bg); color:var(--amber-ink); }
+.badge.st-partReturned { background:transparent; border:1px solid var(--edge); color:var(--ink); }
+.badge.st-returned { background:transparent; border:1px dashed var(--accent); color:var(--accent); }
+.order .entry .badge { align-self:flex-start; white-space:nowrap; }

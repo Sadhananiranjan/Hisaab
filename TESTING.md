@@ -2,13 +2,24 @@
 
 Run with `node tests/e2e.js` (Playwright + Chromium). Every test starts in a fresh browser session; the default window is 375px wide. Raw results: `tests/results.json`.
 
-**Latest run (after Module 1): 116 tests. 116 PASS, 0 FAIL.**
+**Latest run (after Module 2): 151 tests. 151 PASS, 0 FAIL.** (116 earlier tests plus 35 new Module 2 tests.)
 
 ## Failed tests
 
 None in the latest run.
 
 ## Module log
+
+### Module 2: customer ledger and payment tracking
+- **What changed:** each order now has its own "pocket" holding its amount (recorded once), its payments, returns and any advance used. Old entries stay in the "earlier" pocket, exactly as saved. The balance formula (credits minus payments) is unchanged. New logic is in `js/model.js`; screens in `js/ui-ledger.js`; text in `js/i18n-ledger.js`.
+- **Money shown separately:** Outstanding dues, Advance, Net balance (dues − advance = net, tested for every demo customer).
+- **Payments:** must say what they are for (an order, previous balance, or customer advance). Unknown Order IDs are refused. Overpaying an order asks first and the extra becomes a separate advance. Two genuine identical payments are both kept; a double tap or re-sent Entry ID is refused.
+- **Advance, returns, refunds:** advance can be applied to an order or the previous balance (balance unchanged). Partial and full returns reduce the order; paid money moves to advance. Refunds cannot exceed the advance and are listed in a history. Delivered-order cancellation workflow is Module 5, not done here.
+- **Statuses:** Unpaid, Part Paid, Paid, Partially Returned, Returned.
+- **CSV:** new export with the three balance columns (balances are AFTER each row, oldest first, last row of a customer is final). Importing replaces the data, so nothing is duplicated; errors name the row. Old-format CSV files still import.
+- **Existing tests changed (not weakened):** payments in 8 old tests now choose what they are for; the CSV export header test expects the new columns; two tests that edited a store-order entry's amount now check the amount is locked (and still test the old-style entry); the entry tag count test follows the new tags. All other old tests ran unchanged.
+- **Failures seen while building (all fixed):** the same Order ID on one customer gave the wrong message; a refund test scene had no advance; wrong CSV row counts in my new tests; plain payments lost an empty screenshot field (`shot`) in saved data; backup round-trip test reloaded wrongly.
+- Screenshots: `docs/screenshots/module-2/` (includes `sample-export.csv`).
 
 ### Module 1: CSV dates
 - **Cause found:** the CSV import accepted only `2026-12-01`. Dates saved again by Excel (`01/12/2026`, `01-Dec-26`, `46357`) were all rejected.
@@ -20,9 +31,7 @@ None in the latest run.
 - **Unexplained once:** a search test failed in one full run, later traced to the test race above (a wait that finished on the previous category). It passed 6 of 6 afterwards.
 - Screenshots: `docs/screenshots/module-1/`.
 
-
 ## Passed tests
-
 
 ### Original: customers and search (8)
 
@@ -77,7 +86,7 @@ None in the latest run.
 
 ### CSV export and import (8)
 
-1. Ledger CSV downloads with original columns and correct rows
+1. Ledger CSV downloads with the order-tracking columns and correct rows
 2. Ledger CSV round trip keeps balances, order and tricky notes
 3. Invalid ledger CSV files give row-level errors and change nothing
 4. Product CSV: bad rows change nothing; good file adds and updates after confirmation
@@ -162,6 +171,53 @@ None in the latest run.
 6. Checkout accepts +91 and spaced phone numbers and stores 10 digits
 7. Product edit mode does not leak to another screen
 
+### Module 2: order pockets and payments (24)
+
+1. Old Hisaab data: every balance and entry is unchanged, and dues − advance = net
+2. Data saved by the original app (no new fields) loads with balances intact and shows as earlier entries
+3. A new order records its amount once; two payments add up to Paid with no duplicated amount
+4. Two genuine identical payments are both kept, each with its own Entry ID
+5. Accidental double submit saves once; re-sending the same Entry ID is refused
+6. Several orders for one customer keep separate pockets; the total is their sum plus earlier dues
+7. A payment must say what it is for; nothing is saved until the shopkeeper chooses
+8. Payment towards previous balance cannot exceed it; with no previous balance it is refused
+9. Unknown Order ID is refused with a clear message and nothing changes
+10. Order IDs must be new, valid and unique across all customers
+11. Payments cannot be dated before their order
+12. Overpaying an order asks first; confirmed extra becomes a separate customer advance
+13. A payment to an already-paid order is all extra: it needs confirmation and becomes advance
+14. Advance can be used on a later order; the balance does not change and history is complete
+15. Using advance cannot exceed what is due or what is available
+16. Partial and full returns adjust the order, the advance and the balance
+17. Returning goods that were already paid moves the money to advance (partial, then full)
+18. Return of a part-paid order reduces what is owed first and only the excess becomes advance
+19. Refund: never more than the advance; every refund is listed in the history
+20. All five order statuses are shown clearly
+21. Entries of the order system keep their amount: edit changes date, note and method only
+22. Deleting: a payment can go; an order with payments, or money already refunded, cannot; linked parts go together
+23. Old-style entries can still be edited and deleted as before
+24. Overdue days are not reset by returns or advance moves, only by real payments
+
+### Module 2: CSV export and import (6)
+
+1. CSV export: one row per entry, oldest first, balances are the balances AFTER each row, last row is final
+2. CSV round trip with orders, partial payments, advance, returns and refunds: no duplicates, no double counting, same file again
+3. Backup JSON round trip keeps every new field
+4. CSV import errors name the row and change nothing (unknown order, bad pocket, wrong balances, duplicate Entry ID, and more)
+5. CSV import: ambiguous day-first dates still need the second tap; rows without balances or Entry IDs are accepted
+6. Old-format CSV files (Name, Phone, Date, Type, Amount) still import unchanged
+
+### Module 2: customer and shopkeeper together (3)
+
+1. Customer orders on credit; shopkeeper delivers; partial payments and an extra payment are tracked against that Order ID
+2. Ledger order using a store order number is given its own ID when delivered (no clash)
+3. Payments against old store orders delivered before this version stay in the earlier pocket (nothing re-labelled)
+
+### Module 2: layout and language (2)
+
+1. Customer page with orders, advance and refunds fits 375px and 320px in English, Hindi and Telugu
+2. Hindi and Telugu show statuses, tiles and form choices in their own language
+
 ### Layout at 375px (and other widths) (9)
 
 1. All 12 screens at 375px in en: no sideways scroll, overlap, clipping, broken image or tiny text
@@ -199,9 +255,12 @@ None in the latest run.
 - **Long-term use:** no test with thousands of products, orders or customers.
 - **Accessibility:** automated checks for contrast, tap-target size and labels only. No screen reader testing.
 
+- **Module 2 specifics:** returns change the money only; stock for store orders is not restored by a ledger return (Module 5). Screenshots are not carried by CSV files. Entry IDs of old entries are only as unique as the app made them. A very large ledger (thousands of rows per customer) was not timed.
+
 ## Known limitations (by design)
 
 - Data lives in one browser (localStorage). There is **no sync between devices**, and an order placed on a customer's phone never reaches the shopkeeper's phone. Clearing site data erases everything; download the full backup regularly.
 - There is **no login**. The dashboard and ledger are one tap away for anyone using the browser, so do not hand the device to customers while it holds real records.
 - UPI payments cannot be verified by the app; the shopkeeper marks them paid.
 - Demo data uses invented names and phone numbers; do not send reminders to them.
+- Going back to a version older than Module 2 after using advances or returns: old code shows those entries as plain credits and payments and the balance stays correct, but the order details are not shown. Download a backup first.
