@@ -3,7 +3,7 @@
 'use strict';
 const H = window.H;
 const { el, t, money } = H;
-const state = { orderFilter: 'all', oq: '', stockFilter: 'all', q: '', editId: null, photo: null, pendingCsv: null };
+const state = { created: null, orderFilter: 'all', oq: '', stockFilter: 'all', q: '', editId: null, photo: null, pendingCsv: null };
 
 const flash = (text, isError) => H.say('page-msg', text, isError);
 function attempt(change, done) {
@@ -67,7 +67,7 @@ function orderParts(o) {
       else if (link.entry.paise !== o.total || link.entry.type !== 'credit') ledgerNote = el('p', { class: 'note warn' }, t('creditEdited', { amt: money(link.entry.paise) }));
       else ledgerNote = el('p', { class: 'note' }, t('creditPosted'));
     } else if (open) {
-      ledgerNote = el('p', { class: 'note' }, inLedger ? t('creditWill', { name: inLedger.name, now: money(H.balanceOf(inLedger)), after: money(H.balanceOf(inLedger) + o.total) })
+      ledgerNote = el('p', { class: 'note' }, inLedger ? t('creditWill', { name: inLedger.name, now: money(H.balanceOf(inLedger)), after: money(H.balanceOf(inLedger) + o.total - (o.paidNow || 0)) })
         : t('creditNewCustomer', { name: o.customer.name }));
     }
   }
@@ -76,6 +76,10 @@ function orderParts(o) {
       const c = link.customer, m = H.model.summary(c).byId.get(link.entry.order);
       if (m) ledgerNote = el('p', { class: 'note', 'data-ledger-note': '' }, t('payPosted', { amt: money(m.ordered), paid: money(m.paid), out: money(Math.max(0, m.outstanding)) }));
     } else if (open) ledgerNote = el('p', { class: 'note' }, t(o.paid ? 'payWillPaid' : 'payWillUnpaid', { method: t('pay_' + o.pay) }));
+  }
+  if (o.paidNow && open) {
+    const recv = el('p', { class: 'note', 'data-recv-note': '' }, t('odRecvNow', { amt: money(o.paidNow), method: t('pay_' + o.paidVia) }));
+    ledgerNote = ledgerNote ? el('div', {}, ledgerNote, recv) : recv;
   }
   const ledgerPhone = link ? link.customer.phone : inLedger && inLedger.phone;
   const message = t('msgOrder', { name: o.customer.name, shop: H.ledger.data.shop || t('ourShop'), no: o.no, status: t('st_' + o.status), amt: money(o.total) });
@@ -123,7 +127,7 @@ function orderList() {
   const search = el('input', { id: 'order-search', type: 'search', autocomplete: 'off', 'aria-label': t('searchOrders'), placeholder: t('searchOrders') });
   search.value = state.oq;
   search.addEventListener('input', () => { state.oq = search.value; fillOrderList(); });
-  return { nodes: [el('h1', {}, t('orders')), search,
+  return { nodes: [el('h1', {}, t('orders')), el('a', { class: 'btn', id: 'new-order', href: '#/admin/orders/new' }, '+ ' + t('newOrder')), search,
     el('div', { class: 'chips', role: 'group', 'aria-label': t('filter') }, ['all', 'placed', 'accepted', 'delivered', 'cancelled'].map(f =>
       el('button', { type: 'button', class: 'chip', 'data-filter': f, 'aria-pressed': String(state.orderFilter === f), onclick: () => { state.orderFilter = f; H.render(); } },
         t(f === 'all' ? 'filterAll' : f === 'placed' ? 'stNew' : 'st_' + f) + ' (' + all.filter(o => f === 'all' || o.status === f).length + ')'))),
@@ -152,7 +156,7 @@ function ledgerBlock(o, link) {
       m ? el('p', { class: 'total-row' }, el('span', { class: 'muted' }, t('odLedgerPaymentOf')), el('span', { class: 'badge st-' + m.status, 'data-ledger-status': m.status }, t('st_' + m.status))) : null,
       m ? el('div', { class: 'figs' }, line('ordered', m.ordered, 'data-l-ordered'), line('paid', m.paid, 'data-l-paid'), line('outstanding', Math.max(0, m.outstanding), 'data-l-outstanding')) : null);
   }
-  return el('p', { class: 'note', 'data-ledger-block': '' }, t(o.status === 'cancelled' ? 'odLedgerCancelled' : o.pay === 'credit' && isOpen(o) ? 'odLedgerWillCredit' : 'odLedgerNone'));
+  return el('p', { class: 'note', 'data-ledger-block': '' }, t(o.status === 'cancelled' ? 'odLedgerCancelled' : o.pay === 'credit' && isOpen(o) ? (o.paidNow ? 'odLedgerWillPart' : 'odLedgerWillCredit') : 'odLedgerNone'));
 }
 function orderDetail(id) {
   const o = H.order(id);
@@ -176,8 +180,10 @@ function orderDetail(id) {
     catch (e) { H.shopBox.reload(); H.say('od-msg', H.errorText(e), true); }
   });
   const readOnly = !open && (o.expectedOn || o.note) ? el('div', {}, o.expectedOn ? el('p', { class: 'muted', 'data-expected': '' }, t('expectedOn', { date: H.niceDate(o.expectedOn) })) : null, o.note ? el('p', { class: 'muted', 'data-note': '' }, t('noteLine', { note: o.note })) : null) : null;
-  return [back,
-    el('h1', {}, t('orderNo', { no: o.no }), ' ', badges(o)),
+  const made = state.created && state.created.id === o.id ? state.created : null;
+  state.created = null;
+  return [back, made ? el('p', { class: 'msg ok', role: 'status', 'data-created': '' }, t(made.delivered ? 'coDelivered' : 'coCreated', { no: o.no })) : null,
+    el('h1', {}, t('orderNo', { no: o.no }), ' ', badges(o), o.createdBy === 'shopkeeper' ? el('small', { class: 'muted block', 'data-created-by': '' }, t('createdBy_shopkeeper')) : null),
     el('div', { class: 'split even', 'data-order-detail': o.id, 'data-status': o.status },
       el('section', { class: 'card' }, el('h2', {}, t('odItems')), H.orderItems(o),
         el('p', { class: 'total-row' }, el('span', {}, t('orderTotal')), el('strong', {}, money(o.total)))),
@@ -194,7 +200,90 @@ function orderDetail(id) {
       o.status === 'delivered' ? el('p', { class: 'note', 'data-no-cancel': '' }, t('odNoCancel')) : null,
       o.status === 'cancelled' ? el('p', { class: 'note', 'data-closed': '' }, t('odDone')) : null)];
 }
-function orders(arg) { return arg ? orderDetail(arg) : orderList(); }
+
+/* ---------- create an order (shopkeeper) ---------- */
+let draft = null;
+const freshDraft = () => ({ name: '', phone: '', cq: '', pq: '', qty: {}, mode: 'pickup', address: '', pay: 'cash', received: '', via: 'cash', confirmUpi: false, expectedOn: '', note: '',
+  token: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) });
+const draftLines = () => Object.entries(draft.qty).map(([pid, qty]) => ({ pid, qty, p: H.product(pid) })).filter(l => l.p && l.qty > 0);
+const draftTotal = () => draftLines().reduce((s, l) => s + l.p.paise * l.qty, 0);
+function createOrderScreen() {
+  if (!draft) draft = freshDraft();
+  const back = el('a', { class: 'btn ghost', id: 'back-orders', href: '#/admin/orders' }, t('coBack'));
+  const field = (id, label, node) => el('div', {}, el('label', { for: id }, label), node);
+  const bind = (id, key, attrs = {}, tag = 'input') => {
+    const node = el(tag, { id, autocomplete: 'off', ...attrs }); node.value = draft[key];
+    node.addEventListener('input', () => { draft[key] = node.type === 'checkbox' ? node.checked : node.value; refresh(); });
+    return node;
+  };
+  /* customer */
+  const cSearch = bind('nc-search', 'cq', { type: 'search', placeholder: t('coFind'), 'aria-label': t('coFind') });
+  const cList = el('ul', { class: 'pick-list', id: 'nc-results' }), cNote = el('p', { class: 'note', id: 'nc-note' });
+  const nameIn = bind('nc-name', 'name', { maxlength: 80 }), phoneIn = bind('nc-phone', 'phone', { inputmode: 'numeric', maxlength: 14 });
+  /* products */
+  const pSearch = bind('np-search', 'pq', { type: 'search', placeholder: t('coFindProduct'), 'aria-label': t('coFindProduct') });
+  const pList = el('ul', { class: 'order-grid', id: 'np-list' }), pEmpty = el('p', { class: 'muted', id: 'np-empty' });
+  /* handover and payment */
+  const modeIn = bind('nc-mode', 'mode', {}, 'select'); modeIn.append(el('option', { value: 'pickup' }, t('pickup')), el('option', { value: 'delivery' }, t('delivery'))); modeIn.value = draft.mode;
+  const addrIn = bind('nc-address', 'address', { rows: 2, maxlength: 200 }, 'textarea'), addrBox = field('nc-address', t('address'), addrIn);
+  const expIn = bind('nc-expected', 'expectedOn', { type: 'date', min: H.today() }), noteIn = bind('nc-note-text', 'note', { rows: 2, maxlength: 200 }, 'textarea');
+  const payIn = bind('nc-pay', 'pay', {}, 'select'); payIn.append(...['cash', 'upi', 'credit'].map(v => el('option', { value: v }, t('pay_' + v)))); payIn.value = draft.pay;
+  const recvIn = bind('nc-received', 'received', { inputmode: 'decimal', placeholder: '0' });
+  const viaIn = bind('nc-via', 'via', {}, 'select'); viaIn.append(...['cash', 'upi'].map(v => el('option', { value: v }, t('pay_' + v)))); viaIn.value = draft.via;
+  const confirmIn = bind('nc-confirm-upi', 'confirmUpi', { type: 'checkbox' }); confirmIn.checked = draft.confirmUpi;
+  const confirmLabel = el('label', { class: 'check', id: 'nc-confirm-label' }, confirmIn, el('span', {}));
+  const viaBox = field('nc-via', t('coVia'), viaIn), summary = el('div', { class: 'card', id: 'nc-summary', 'aria-live': 'polite' });
+  const msg = el('p', { class: 'msg', id: 'co-msg', role: 'alert' });
+  const make = (deliverNow) => () => {
+    if (!draft) return;            /* already created: a second click must do nothing */
+    try {
+      const input = { ...draft, items: draftLines().map(l => ({ pid: l.pid, qty: l.qty })) };
+      const order = deliverNow ? H.createAndDeliver(input) : H.createShopOrder(input);
+      state.created = { id: order.id, delivered: !!deliverNow };
+      draft = null; H.ledger.reload(); location.hash = '#/admin/orders/' + order.id;
+    } catch (e) { H.shopBox.reload(); H.ledger.reload(); refresh(); H.say('co-msg', H.errorText(e), true); }
+  };
+  const createBtn = el('button', { type: 'button', id: 'create-order', onclick: make(false) }, t('coCreate'));
+  const deliverBtn = H.confirmButton(t('coCreateDeliver'), { id: 'create-deliver', class: 'ghost' }, make(true));
+  function refresh() {
+    const phone = H.normalisePhone(draft.phone), known = phone && H.ledger.data.customers.find(c => c.phone === phone);
+    cNote.textContent = !phone ? '' : known ? t('coExisting', { name: known.name }) : t('coNewCust');
+    const q = draft.cq.trim().toLowerCase(), digits = q.replace(/\D/g, '');
+    const found = q ? H.ledger.data.customers.filter(c => c.name.toLowerCase().includes(q) || (digits.length >= 3 && c.phone.includes(digits))).slice(0, 5) : [];
+    cList.replaceChildren(...found.map(c => el('li', {}, el('button', { type: 'button', class: 'ghost', 'data-pick-customer': c.phone, onclick: () => {
+      draft.name = c.name; draft.phone = c.phone; draft.cq = ''; cSearch.value = ''; nameIn.value = c.name; phoneIn.value = c.phone; refresh(); } }, c.name + ' · ' + c.phone))));
+    const pq = draft.pq.trim().toLowerCase();
+    const prods = H.shopBox.data.products.filter(p => !pq || [p.name, ...Object.values(p.names || {})].some(n => n.toLowerCase().includes(pq)));
+    pList.replaceChildren(...prods.map(p => {
+      const n = draft.qty[p.id] || 0, set = v => { const q2 = Math.max(0, Math.min(v, p.stock)); if (q2) draft.qty[p.id] = q2; else delete draft.qty[p.id]; refresh(); };
+      return el('li', { class: 'card inventory', 'data-np': p.id },
+        el('div', { class: 'who' }, el('strong', {}, H.productName(p)), el('span', { class: 'muted block' }, p.unit + ' · ' + money(p.paise)),
+          el('span', { class: 'badge ' + H.stockState(p) }, p.stock === 0 ? t('outOfStock') : t('stock') + ': ' + p.stock)),
+        el('div', { class: 'stepper', role: 'group', 'aria-label': H.productName(p) },
+          el('button', { type: 'button', 'data-np-dec': p.id, 'aria-label': t('less'), disabled: n === 0, onclick: () => set(n - 1) }, '−'),
+          el('span', { class: 'qty', 'data-np-qty': p.id }, String(n)),
+          el('button', { type: 'button', 'data-np-inc': p.id, 'aria-label': t('more'), disabled: n >= p.stock, onclick: () => set(n + 1) }, '+')));
+    }));
+    pEmpty.textContent = prods.length ? '' : t('noProductMatch');
+    addrBox.hidden = draft.mode !== 'delivery';
+    const total = draftTotal(), got = draft.received.trim() === '' ? 0 : H.toPaise(draft.received), shown = got === null ? 0 : Math.min(got, total);
+    viaBox.hidden = !(got > 0); confirmLabel.hidden = !(got > 0 && draft.via === 'upi');
+    confirmLabel.lastChild.textContent = t('coConfirmUpi', { amt: money(shown) });
+    summary.replaceChildren(el('p', { class: 'total-row' }, el('span', {}, t('coTotal')), el('strong', { 'data-co-total': '' }, money(total))),
+      el('p', { class: 'total-row' }, el('span', {}, t('coReceivedLine')), el('strong', { 'data-co-received': '' }, money(shown))),
+      el('p', { class: 'total-row' }, el('span', {}, t('outstanding')), el('strong', { 'data-co-outstanding': '' }, money(total - shown))),
+      ...(draftLines().length ? [] : [el('p', { class: 'muted' }, t('coNoItems'))]));
+  }
+  const nodes = [back, el('h1', {}, t('newOrder')),
+    el('section', { class: 'card' }, el('h2', {}, t('coCustomer')), cSearch, cList, field('nc-name', t('coName'), nameIn), field('nc-phone', t('coPhone'), phoneIn), cNote),
+    el('section', { class: 'card' }, el('h2', {}, t('coProducts')), el('p', { class: 'muted' }, t('coPickHint')), pSearch, pList, pEmpty),
+    el('section', { class: 'card' }, el('h2', {}, t('coMode')), field('nc-mode', t('coMode'), modeIn), addrBox,
+      field('nc-expected', t('odExpectedLbl'), expIn), field('nc-note-text', t('odNoteLbl'), noteIn)),
+    el('section', { class: 'card' }, el('h2', {}, t('coPayment')), field('nc-pay', t('coPayment'), payIn), field('nc-received', t('coReceived'), recvIn), viaBox, confirmLabel),
+    summary, msg, el('div', { class: 'actions' }, createBtn, deliverBtn)];
+  return { nodes, after: refresh };
+}
+function orders(arg) { return arg === 'new' ? createOrderScreen() : arg ? orderDetail(arg) : orderList(); }
 
 /* ---------- products ---------- */
 function fillProductList() {

@@ -232,3 +232,13 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 #od-note { width:100%; }
 .timeline.cust li.todo::before { background:var(--edge); }
 .timeline.cust li.todo strong { color:var(--muted, #6b6b6b); }
+/* Stage 4: create order */
+.pick-list { list-style:none; margin:0 0 8px; padding:0; display:flex; flex-direction:column; gap:4px; }
+.pick-list button { width:100%; text-align:left; }
+.check { display:flex; gap:10px; align-items:flex-start; margin:8px 0; }
+.check input { width:auto; margin-top:3px; }
+[hidden] { display:none !important; }
+#np-list { max-height:420px; overflow-y:auto; padding-right:2px; }
+#np-list { display:flex; flex-direction:column; gap:8px; }
+#np-list > li { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; width:auto; }
+#np-list > li .who { flex:1; min-width:0; }

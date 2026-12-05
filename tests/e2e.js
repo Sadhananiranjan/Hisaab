@@ -1431,6 +1431,206 @@ test('Customer timeline in Hindi and Telugu: translated, no English left, fits 3
       const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.querySelector('[data-customer-timeline]').innerText }));
       assert.ok(r.over <= 0, lang + w + ' overflow'); assert.ok(!/[A-Za-z]{4,}/.test(r.txt.replace(/\d{4}/g, '')), lang + ' English left: ' + r.txt); } }
 });
+group('Module 3 stage 4: shopkeeper creates an order');
+const mk = (over = {}) => ({ name: 'Counter Cust', phone: '9000000901', mode: 'pickup', pay: 'cash', items: [{ pid: 'demo-atta', qty: 2 }], received: '', via: '', confirmUpi: false, ...over });
+const shopApi = (s, fn, input) => s.p.evaluate(([f, i]) => { try { const o = window.H[f](i); return { ok: true, order: o }; } catch (e) { return { err: e.key, vars: e.vars }; } }, [fn, input]);
+const prod = async (s, id) => (await s.store()).products.find(p => p.id === id);
+const stockOf = async (s, id) => (await prod(s, id)).stock;
+const ordersN = async s => (await s.store()).orders.length;
+const noUpiId = s => s.p.evaluate(() => { const d = window.H.ledger.copy(); d.upi = ''; window.H.ledger.commit(d); });
+test('Orders screen has a "New order" button that opens the Create order screen, customer details first', async s => {
+  await s.demo(); await s.go('#/admin/orders'); await s.p.click('#new-order'); await s.p.waitForSelector('#nc-name');
+  eq(await s.p.evaluate(() => location.hash), '#/admin/orders/new'); has(await s.text('h1'), 'New order');
+  for (const id of ['#nc-search', '#nc-name', '#nc-phone', '#np-search', '#nc-mode', '#nc-pay', '#nc-received', '#create-order', '#create-deliver']) eq(await s.p.locator(id).count(), 1, id);
+  eq(await s.p.locator('#page input[type=number], #page input[id*=price]').count(), 0);
+});
+test('Customer: pick an existing ledger customer by name or phone, or type a new one (clear notes for each)', async s => {
+  await s.demo(); await s.go('#/admin/orders/new'); await s.p.fill('#nc-search', 'ravi'); await s.p.click('[data-pick-customer="9000000101"]');
+  eq(await s.p.inputValue('#nc-name'), 'Ravi Kumar'); eq(await s.p.inputValue('#nc-phone'), '9000000101'); has(await s.text('#nc-note'), 'Existing customer: Ravi Kumar');
+  await s.p.fill('#nc-search', '9000000106'); eq(await s.p.locator('[data-pick-customer]').count(), 1);
+  await s.p.fill('#nc-phone', '9000000999'); has(await s.text('#nc-note'), 'New customer');
+  await s.p.fill('#nc-phone', '98 7654 3210'); has(await s.text('#nc-note'), 'New customer'); await s.p.fill('#nc-phone', '9000000101'); has(await s.text('#nc-note'), 'Existing customer');
+});
+test('Products: catalogue only, quantity cannot go above stock, out-of-stock items cannot be added, search narrows the list', async s => {
+  await s.demo(); await s.p.evaluate(() => window.H.changeStock('demo-atta', -(window.H.product('demo-atta').stock - 2)));
+  await s.go('#/admin/orders/new'); const inc = '[data-np-inc="demo-atta"]'; await s.p.click(inc); await s.p.click(inc); eq(await s.text('[data-np-qty="demo-atta"]'), '2'); eq(await s.p.isDisabled(inc), true);
+  const out = (await s.store()).products.find(p => p.stock === 0); if (out) eq(await s.p.isDisabled(`[data-np-inc="${out.id}"]`), true);
+  await s.p.click('[data-np-dec="demo-atta"]'); eq(await s.text('[data-np-qty="demo-atta"]'), '1');
+  await s.p.fill('#np-search', 'atta'); const n = await s.p.locator('#np-list > li').count(); assert.ok(n >= 1 && n < (await s.store()).products.length); await s.p.fill('#np-search', 'zzzz'); eq(await s.p.locator('#np-list > li').count(), 0);
+});
+test('Live summary shows total, received now and outstanding; the delivery address appears only for delivery', async s => {
+  await s.demo(); const atta = await prod(s, 'demo-atta'); await s.go('#/admin/orders/new'); await s.p.click('[data-np-inc="demo-atta"]'); await s.p.click('[data-np-inc="demo-atta"]');
+  const total = atta.paise * 2; eq(await s.text('[data-co-total]'), await s.p.evaluate(t => window.H.money(t), total));
+  await s.p.fill('#nc-received', '100'); eq(await s.text('[data-co-received]'), '₹100'); eq(await s.text('[data-co-outstanding]'), await s.p.evaluate(t => window.H.money(t - 10000), total));
+  eq(await s.p.isVisible('#nc-address'), false); await s.p.selectOption('#nc-mode', 'delivery'); eq(await s.p.isVisible('#nc-address'), true);
+  eq(await s.p.isVisible('#nc-via'), true); eq(await s.p.isVisible('#nc-confirm-upi'), false); await s.p.selectOption('#nc-via', 'upi'); eq(await s.p.isVisible('#nc-confirm-upi'), true); await s.p.fill('#nc-received', ''); eq(await s.p.isVisible('#nc-via'), false);
+});
+test('Create a credit pickup order from the screen: saved as a shopkeeper order, stock down once, nothing in the ledger yet, customer cart untouched', async s => {
+  await s.demo(); await addToCart(s, 'demo-atta', 1); const cart = await s.p.evaluate(() => localStorage.getItem('hisaab.cart.v1')); const ledgerRaw = (await s.ledger()); const stock0 = await stockOf(s, 'demo-atta'); const n0 = await ordersN(s);
+  await s.go('#/admin/orders/new'); await s.p.fill('#nc-search', 'ravi'); await s.p.click('[data-pick-customer="9000000101"]'); await s.p.selectOption('#nc-pay', 'credit');
+  await s.p.click('[data-np-inc="demo-atta"]'); await s.p.click('[data-np-inc="demo-atta"]'); await s.p.click('#create-order'); await s.p.waitForSelector('[data-created]');
+  has(await s.text('[data-created]'), 'Order #1006 created'); const o = await lastOrder(s);
+  eq(o.createdBy, 'shopkeeper'); eq(o.status, 'placed'); eq(o.pay, 'credit'); eq(o.paid, false); eq(o.posted, false); eq(o.history.length, 1); eq(o.customer.phone, '9000000101'); eq(o.items.length, 1); eq(o.items[0].qty, 2);
+  eq(await ordersN(s), n0 + 1); eq(await stockOf(s, 'demo-atta'), stock0 - 2); assert.deepStrictEqual(await s.ledger(), ledgerRaw);
+  eq(await s.p.evaluate(() => localStorage.getItem('hisaab.cart.v1')), cart); has(await s.text('[data-created-by]'), 'Created by shopkeeper');
+  await s.go('#/admin/orders'); has(await s.text('[data-filter="placed"]'), 'New (2)'); eq((await listIds(s))[0], o.id);
+});
+test('Delivering that credit order: ONE order entry, whole amount outstanding, no payment entry, stock not touched again', async s => {
+  await s.demo(); const r = await shopApi(s, 'createShopOrder', mk({ pay: 'credit', phone: '9000000902' })); const o = r.order; const stock = await stockOf(s, 'demo-atta');
+  await s.go('#/admin/orders/' + o.id); await s.twice(`[data-deliver="${o.id}"]`); const c = await custOf(s, '9000000902');
+  eq(c.entries.length, 1); eq(c.entries[0].type, 'credit'); eq(c.entries[0].paise, o.total); eq(c.entries[0].kind, 'order'); eq(await stockOf(s, 'demo-atta'), stock);
+  eq(await s.text('[data-ledger-status]'), 'Unpaid');
+});
+test('Paid in full by cash: order plus one cash payment on delivery, nothing outstanding', async s => {
+  await s.demo(); const total = (await prod(s, 'demo-atta')).paise * 2; const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000903', received: String(total / 100), via: 'cash' }));
+  eq(r.order.pay, 'cash'); eq(r.order.paid, true); eq(r.order.paidNow, undefined); await s.go('#/admin/orders/' + r.order.id); await s.p.click(`[data-deliver="${r.order.id}"]`);
+  const c = await custOf(s, '9000000903'); eq(c.entries.length, 2); eq(c.entries[0].paise, total); eq(c.entries[1].type, 'payment'); eq(c.entries[1].paise, total); eq(c.entries[1].method, 'cash');
+  const k = await pocketOf(s, '9000000903', String(r.order.no)); eq(k.out, 0); eq(k.st, 'paid');
+});
+test('Paid in full by UPI, with no shop UPI ID set: allowed once the shopkeeper confirms the money arrived', async s => {
+  await s.demo(); await noUpiId(s); const total = (await prod(s, 'demo-atta')).paise * 2;
+  let r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000904', received: String(total / 100), via: 'upi' })); eq(r.err, 'eRecvConfirm'); eq(await ordersN(s), 5);
+  r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000904', received: String(total / 100), via: 'upi', confirmUpi: true })); assert.ok(r.ok, JSON.stringify(r)); eq(r.order.pay, 'upi'); eq(r.order.paid, true);
+  await s.go('#/admin/orders/' + r.order.id); await s.p.click(`[data-deliver="${r.order.id}"]`); const c = await custOf(s, '9000000904'); eq(c.entries.length, 2); eq(c.entries[1].method, 'upi'); eq((await pocketOf(s, '9000000904', String(r.order.no))).out, 0);
+  r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000905', pay: 'upi' })); assert.ok(r.ok); eq(r.order.paid, false);       /* UPI to be paid later needs no ID or confirmation */
+});
+test('UPI confirmation is required on the screen too, and the tick box shows the amount', async s => {
+  await s.demo(); await noUpiId(s); await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Uma'); await s.p.fill('#nc-phone', '9000000906'); await s.p.click('[data-np-inc="demo-atta"]');
+  await s.p.fill('#nc-received', '50'); await s.p.selectOption('#nc-via', 'upi'); has(await s.text('#nc-confirm-label'), '₹50'); await s.p.click('#create-order'); has(await s.text('#co-msg'), 'confirm the UPI payment'); eq(await ordersN(s), 5);
+  await s.p.check('#nc-confirm-upi'); await s.p.click('#create-order'); await s.p.waitForSelector('[data-created]'); eq((await lastOrder(s)).paidNow, 5000); eq((await lastOrder(s)).paidVia, 'upi');
+});
+test('Part payment: order total recorded once, ONE payment for the amount received, the rest outstanding (order ₹X, received ₹Y)', async s => {
+  await s.demo(); const total = (await prod(s, 'demo-atta')).paise * 3; const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000907', items: [{ pid: 'demo-atta', qty: 3 }], received: '70', via: 'cash' }));
+  const o = r.order; eq(o.total, total); eq(o.pay, 'credit'); eq(o.paid, false); eq(o.paidNow, 7000); eq(o.paidVia, 'cash');
+  await s.go('#/admin/orders'); has(await s.text(`[data-order="${o.id}"] [data-recv-note]`), '₹70 received now by Cash');
+  await s.go('#/admin/orders/' + o.id); has(await s.text('#page'), 'When delivered, the full order and the amount received now'); await s.twice(`[data-deliver="${o.id}"]`);
+  const c = await custOf(s, '9000000907'); eq(c.entries.length, 2); eq(c.entries[0].type, 'credit'); eq(c.entries[0].paise, total); eq(c.entries[1].type, 'payment'); eq(c.entries[1].paise, 7000); eq(c.entries[1].method, 'cash');
+  const k = await pocketOf(s, '9000000907', String(o.no)); eq(k.ordered, total); eq(k.paid, 7000); eq(k.out, total - 7000); eq(k.st, 'partPaid');
+  eq(await s.text('[data-ledger-status]'), 'Part Paid'); eq(await s.text('[data-l-paid]'), '₹70');
+  await s.go('#/admin/orders/' + o.id); eq(await s.p.locator('[data-paid], [data-unpaid]').count(), 0);
+});
+test('Zero or blank received amount: no payment entry, no method needed', async s => {
+  await s.demo(); for (const [ph, recv] of [['9000000908', ''], ['9000000909', '0'], ['9000000910', '0.00']]) {
+    const r = await shopApi(s, 'createShopOrder', mk({ phone: ph, pay: 'credit', received: recv })); assert.ok(r.ok, recv + JSON.stringify(r)); eq(r.order.paidNow, undefined); eq(r.order.paidVia, undefined); eq(r.order.pay, 'credit');
+    await s.go('#/admin/orders/' + r.order.id); await s.twice(`[data-deliver="${r.order.id}"]`); const c = await custOf(s, ph); eq(c.entries.length, 1); eq(c.entries[0].type, 'credit'); }
+  const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000911', pay: 'cash', received: '0', via: 'upi' })); assert.ok(r.ok); eq(r.order.paid, false); eq(r.order.pay, 'cash'); eq(r.order.paidNow, undefined);
+});
+test('Received amount rules: negative, not a number, more than the total, missing method — refused with a clear message, nothing saved', async s => {
+  await s.demo(); const total = (await prod(s, 'demo-atta')).paise * 2, raw = await s.raw(), rawL = await s.ledger();
+  for (const [recv, via, code] of [['-5', 'cash', 'eRecvBad'], ['abc', 'cash', 'eRecvBad'], ['1e3', 'cash', 'eRecvBad'], [String(total / 100 + 0.01), 'cash', 'eRecvOver'], ['999999', 'cash', 'eRecvOver'], ['50', '', 'eRecvMethod'], ['50', 'card', 'eRecvMethod'], ['50', 'upi', 'eRecvConfirm']]) {
+    const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000912', received: recv, via })); eq(r.err, code, recv + '/' + via); }
+  eq(await s.raw(), raw); assert.deepStrictEqual(await s.ledger(), rawL);
+  await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'N'); await s.p.fill('#nc-phone', '9000000912'); await s.p.click('[data-np-inc="demo-atta"]'); await s.p.fill('#nc-received', '-5'); await s.p.click('#create-order'); has(await s.text('#co-msg'), 'zero or more');
+  await s.p.fill('#nc-received', '99999'); await s.p.click('#create-order'); has(await s.text('#co-msg'), 'more than the order total'); eq(await s.p.inputValue('#nc-received'), '99999');
+});
+test('Other checks: name, phone, delivery address, empty or impossible items, dates, note length — each refused, nothing saved', async s => {
+  await s.demo(); const raw = await s.raw(); const stock = await stockOf(s, 'demo-atta');
+  const cases = [[{ name: '  ' }, 'eName'], [{ phone: '12345' }, 'ePhone'], [{ mode: 'delivery', address: 'short' }, 'eAddress'], [{ mode: 'van' }, 'eMode'], [{ pay: 'card' }, 'ePay'], [{ items: [] }, 'eCartEmpty'], [{ items: [{ pid: 'demo-atta', qty: 0 }] }, 'eCartEmpty'],
+    [{ items: [{ pid: 'nope', qty: 1 }] }, 'eCartProblem'], [{ items: [{ pid: 'demo-atta', qty: -1 }] }, 'eCartProblem'], [{ items: [{ pid: 'demo-atta', qty: 1.5 }] }, 'eCartProblem'], [{ items: [{ pid: 'demo-atta', qty: stock + 1 }] }, 'eOrdShort'],
+    [{ items: [{ pid: 'demo-atta', qty: stock }, { pid: 'demo-atta', qty: 1 }] }, 'eOrdShort'], [{ expectedOn: '2026-11-30' }, 'eExpectedEarly'], [{ expectedOn: '2026-13-45' }, 'eExpected'], [{ note: 'x'.repeat(201) }, 'eNoteLong']];
+  for (const [over, code] of cases) { const r = await shopApi(s, 'createShopOrder', mk(over)); eq(r.err, code, JSON.stringify(over)); }
+  eq(await s.raw(), raw); const r = await shopApi(s, 'createShopOrder', mk({ items: [{ pid: 'demo-atta', qty: 1 }, { pid: 'demo-atta', qty: 1 }] })); assert.ok(r.ok); eq(r.order.items.length, 1); eq(r.order.items[0].qty, 2);
+  const e = await shopApi(s, 'createShopOrder', mk({ items: [{ pid: 'demo-atta', qty: stock + 5 }] })); has(await s.p.evaluate(v => window.H.errorText(new window.H.AppError('eOrdShort', v)), e.vars), 'in stock');
+});
+test('Prices come only from the catalogue: a price or total sent in is ignored', async s => {
+  await s.demo(); const atta = await prod(s, 'demo-atta'); const r = await shopApi(s, 'createShopOrder', mk({ items: [{ pid: 'demo-atta', qty: 2, paise: 1, price: 1 }], total: 1, paise: 1, discount: 50 }));
+  eq(r.order.total, atta.paise * 2); eq(r.order.items[0].paise, atta.paise);
+});
+test('Delivery order and expected date and note are saved from the screen', async s => {
+  await s.demo(); await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Dev'); await s.p.fill('#nc-phone', '9000000913'); await s.p.click('[data-np-inc="demo-atta"]'); await s.p.selectOption('#nc-mode', 'delivery');
+  await s.p.fill('#nc-address', 'Flat 4, Green Street'); await s.p.fill('#nc-expected', '2026-12-03'); await s.p.fill('#nc-note-text', 'Ring the bell'); await s.p.click('#create-order'); await s.p.waitForSelector('[data-created]');
+  const o = await lastOrder(s); eq(o.mode, 'delivery'); eq(o.address, 'Flat 4, Green Street'); eq(o.expectedOn, '2026-12-03'); eq(o.note, 'Ring the bell'); has(await s.text('#page'), 'Flat 4, Green Street');
+  const p = await shopApi(s, 'createShopOrder', mk({ phone: '9000000914', address: 'ignored when pickup' })); eq(p.order.address, '');
+});
+test('Duplicate submit: the same form sent twice makes ONE order and takes stock ONCE (API token and double click)', async s => {
+  await s.demo(); const stock = await stockOf(s, 'demo-atta'); const n = await ordersN(s); const input = mk({ token: 'tok-1' });
+  const a = await shopApi(s, 'createShopOrder', input), b = await shopApi(s, 'createShopOrder', input); assert.ok(a.ok); eq(b.err, 'eDupOrder'); eq(await ordersN(s), n + 1); eq(await stockOf(s, 'demo-atta'), stock - 2);
+  await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Dbl'); await s.p.fill('#nc-phone', '9000000915'); await s.p.click('[data-np-inc="demo-atta"]');
+  await s.p.evaluate(() => { const b = document.getElementById('create-order'); b.click(); b.click(); b.click(); }); await s.p.waitForSelector('[data-created]'); eq(await ordersN(s), n + 2); eq(await stockOf(s, 'demo-atta'), stock - 3);
+});
+test('A failed save changes nothing: no order, no stock change (storage full), and the form keeps what was typed', async s => {
+  await s.demo(); const raw = await s.raw(), ledger = await s.ledger(); await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Fail'); await s.p.fill('#nc-phone', '9000000916'); await s.p.click('[data-np-inc="demo-atta"]');
+  await s.p.evaluate(() => { window.realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'hisaab.store.v1') throw new Error('quota'); return window.realSet.call(this, k, v); }; });
+  await s.p.click('#create-order'); has(await s.text('#co-msg'), 'full'); await s.p.evaluate(() => { Storage.prototype.setItem = window.realSet; });
+  eq(await s.raw(), raw); assert.deepStrictEqual(await s.ledger(), ledger); eq(await s.p.inputValue('#nc-name'), 'Fail'); eq(await s.text('[data-np-qty="demo-atta"]'), '1');
+  await s.p.click('#create-order'); await s.p.waitForSelector('[data-created]'); eq(await ordersN(s), 6);   /* the retry works and is not seen as a duplicate */
+});
+test('Stale data: if another tab changed stock first, the order is refused rather than overselling', async s => {
+  await s.demo(); await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Stale'); await s.p.fill('#nc-phone', '9000000917'); for (let i = 0; i < 3; i++) await s.p.click('[data-np-inc="demo-atta"]');
+  const other = await s.ctx.newPage(); await other.goto(BASE + '?today=2026-12-01#/admin/products'); await other.waitForSelector('[data-stock-dec]');
+  await other.evaluate(() => window.H.changeStock('demo-atta', -(window.H.product('demo-atta').stock - 1))); await other.close();
+  await s.p.click('#create-order'); await s.p.waitForSelector('#co-msg:not(:empty)'); const stock = await stockOf(s, 'demo-atta'); eq(stock, 1); assert.ok((await s.store()).orders.every(o => o.customer.phone !== '9000000917'));
+});
+test('Create and deliver now: order made, stock down once, delivered, ledger correct — in one action', async s => {
+  await s.demo(); const total = (await prod(s, 'demo-atta')).paise * 2; const stock = await stockOf(s, 'demo-atta'); await s.go('#/admin/orders/new'); await s.p.fill('#nc-name', 'Walk In'); await s.p.fill('#nc-phone', '9000000918');
+  await s.p.click('[data-np-inc="demo-atta"]'); await s.p.click('[data-np-inc="demo-atta"]'); await s.p.fill('#nc-received', String(total / 100)); await s.p.selectOption('#nc-via', 'cash'); await s.twice('#create-deliver');
+  await s.p.waitForSelector('[data-created]'); has(await s.text('[data-created]'), 'created and delivered'); const o = await lastOrder(s);
+  eq(o.status, 'delivered'); eq(o.posted, true); eq(o.deliveredOn, '2026-12-01'); assert.deepStrictEqual(o.history.map(h => h.status), ['placed', 'delivered']); eq(await stockOf(s, 'demo-atta'), stock - 2);
+  const c = await custOf(s, '9000000918'); eq(c.entries.length, 2); eq(c.entries[0].paise, total); eq(c.entries[1].paise, total); eq(c.entries[1].method, 'cash'); eq((await pocketOf(s, '9000000918', String(o.no))).out, 0);
+  eq(await s.p.locator('[data-deliver], [data-cancel], [data-accept]').count(), 0); has(await s.text('[data-no-cancel]'), 'cannot be cancelled');
+});
+test('Counter sale on credit and with a part payment', async s => {
+  await s.demo(); const a = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000919', pay: 'credit' })); assert.ok(a.ok, JSON.stringify(a)); let c = await custOf(s, '9000000919'); eq(c.entries.length, 1); eq(a.order.status, 'delivered');
+  const t = (await prod(s, 'demo-atta')).paise * 2; const b = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000920', received: '40', via: 'cash' })); c = await custOf(s, '9000000920'); eq(c.entries.length, 2); eq(c.entries[1].paise, 4000);
+  const k = await pocketOf(s, '9000000920', String(b.order.no)); eq(k.out, t - 4000); eq(k.st, 'partPaid');
+});
+test('Counter sale: no duplicate delivery or ledger entries (repeat delivery, repeat submit, same token)', async s => {
+  await s.demo(); const r = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000921', token: 'cd-1', received: '10', via: 'cash' })); assert.ok(r.ok); const id = r.order.id;
+  eq((await apiErr(s, 'deliverOrder', id)).err, 'eOrderState'); eq((await apiErr(s, 'setPaid', id, true)).err, 'eOrderState'); eq((await shopApi(s, 'createAndDeliver', mk({ phone: '9000000921', token: 'cd-1' }))).err, 'eDupOrder');
+  eq((await custOf(s, '9000000921')).entries.length, 2); eq(await ordersN(s), 6); eq(await stockOf(s, 'demo-atta'), (await prod(s, 'demo-atta')).stock);
+});
+test('Counter sale rollback: if delivery cannot be saved, the new order, its stock change and any ledger entries are all taken back', async s => {
+  await s.demo(); const raw = await s.raw(), ledger = await s.raw(); const lraw = await s.p.evaluate(() => localStorage.getItem('hisaab.v1'));
+  /* 1. the ledger cannot be saved */
+  await s.p.evaluate(() => { window.realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'hisaab.v1') throw new Error('quota'); return window.realSet.call(this, k, v); }; });
+  let r = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000922', received: '10', via: 'cash' })); eq(r.err, 'eFull'); await s.p.evaluate(() => { Storage.prototype.setItem = window.realSet; });
+  eq(await s.raw(), raw); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), lraw);
+  /* 2. the order cannot be saved the second time (the delivery step) after the ledger was written */
+  await s.p.evaluate(() => { window.realSet = Storage.prototype.setItem; window.nStore = 0; Storage.prototype.setItem = function (k, v) { if (k === 'hisaab.store.v1' && ++window.nStore === 2) throw new Error('quota'); return window.realSet.call(this, k, v); }; });
+  r = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000923', received: '10', via: 'cash' })); eq(r.err, 'eFull'); await s.p.evaluate(() => { Storage.prototype.setItem = window.realSet; });
+  eq(await s.raw(), raw); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), lraw);
+  r = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000923', received: '10', via: 'cash' })); assert.ok(r.ok); eq((await custOf(s, '9000000923')).entries.length, 2);
+});
+test('Cancelling a shopkeeper order puts its stock back once; a part payment never reached the ledger so nothing is left behind', async s => {
+  await s.demo(); const stock = await stockOf(s, 'demo-atta'); const ledger = await s.ledger(); const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000924', received: '20', via: 'cash' })); eq(await stockOf(s, 'demo-atta'), stock - 2);
+  await s.go('#/admin/orders/' + r.order.id); await s.twice(`[data-cancel="${r.order.id}"]`); eq(await stockOf(s, 'demo-atta'), stock); assert.deepStrictEqual(await s.ledger(), ledger);
+  eq((await apiErr(s, 'cancelOrder', r.order.id)).err, 'eOrderState'); eq(await stockOf(s, 'demo-atta'), stock);
+});
+test('Customer storefront unchanged: a customer order has no part-payment fields and still takes stock once; invalid paidNow is dropped on load', async s => {
+  await s.demo(); const stock = await stockOf(s, 'demo-atta'); const o = await storeOrder(s, 'credit', '9000000925'); eq(o.createdBy, 'customer'); eq(o.paidNow, undefined); eq(o.paidVia, undefined); eq(await stockOf(s, 'demo-atta'), stock - 1);
+  await s.p.evaluate(([id]) => { const d = JSON.parse(localStorage.getItem('hisaab.store.v1')); const x = d.orders.find(q => q.id === id); x.paidNow = x.total + 100; x.paidVia = 'cash'; localStorage.setItem('hisaab.store.v1', JSON.stringify(d)); }, [o.id]);
+  await s.p.reload(); await s.p.waitForSelector('#nav a'); const l = await s.p.evaluate(id => ({ n: window.H.order(id).paidNow, v: window.H.order(id).paidVia }), o.id); eq(l.n, undefined); eq(l.v, undefined);
+  await s.p.evaluate(([id]) => { const d = JSON.parse(localStorage.getItem('hisaab.store.v1')); const x = d.orders.find(q => q.id === id); x.paidNow = 100; x.paidVia = 'bitcoin'; localStorage.setItem('hisaab.store.v1', JSON.stringify(d)); }, [o.id]);
+  await s.p.reload(); await s.p.waitForSelector('#nav a'); eq(await s.p.evaluate(id => window.H.order(id).paidNow, o.id), undefined);
+});
+test('Existing data is untouched: other customers, orders and their ledgers are identical after creating and delivering new orders', async s => {
+  await s.demo(); const before = await s.store(), ledger = await s.ledger(); await shopApi(s, 'createShopOrder', mk({ phone: '9000000926' })); await shopApi(s, 'createAndDeliver', mk({ phone: '9000000927', received: '10', via: 'cash' }));
+  const after = await s.store(); assert.deepStrictEqual(after.orders.slice(0, 5), before.orders); const lg = await s.ledger(); assert.deepStrictEqual(lg.customers.filter(c => !['9000000927'].includes(c.phone)), ledger.customers); eq(lg.customers.length, ledger.customers.length + 1);
+  eq(after.products.filter(p => p.id !== 'demo-atta').map(p => p.stock).join(), before.products.filter(p => p.id !== 'demo-atta').map(p => p.stock).join());
+});
+test('Customer-facing pages for a shopkeeper-created order show progress only: no received amount, outstanding, ledger or note', async s => {
+  await s.demo(); const r = await shopApi(s, 'createShopOrder', mk({ phone: '9000000928', received: '40', via: 'cash', note: 'Secret shop note', expectedOn: '2026-12-04' }));
+  for (const h of ['#/shop/order/' + r.order.id, '#/shop/orders']) { await s.go(h); const txt = await s.text('#page'); for (const w of [...LEAK, 'Received now', 'received now', 'Created by shopkeeper', 'Part Paid']) assert.ok(!txt.includes(w), h + ' leaks ' + w); }
+  await s.go('#/shop/order/' + r.order.id); has(await s.text('[data-customer-timeline]'), 'Expected delivery'); eq(await s.p.locator('#page a[href^="#/admin"]').count(), 0);
+});
+test('Reports: the orders CSV shows Created by shopkeeper and the part-payment state', async s => {
+  await s.demo(); const a = await shopApi(s, 'createShopOrder', mk({ phone: '9000000929', received: '40', via: 'cash' })); const rows = await s.p.evaluate(() => window.H.ordersCsvRows(window.H.shopBox.data.orders));
+  const row = rows.find(r => r[0] === a.order.no); eq(row[12], 'shopkeeper'); eq(row[7], 'not in ledger, part payment on delivery'); await s.go('#/admin/orders/' + a.order.id); await s.twice(`[data-deliver="${a.order.id}"]`);
+  eq((await s.p.evaluate(() => window.H.ordersCsvRows(window.H.shopBox.data.orders))).find(r => r[0] === a.order.no)[7], 'in ledger, part payment recorded');
+});
+test('Ledger CSV round trip and totals still work with the new orders (Module 2 unchanged)', async s => {
+  await s.demo(); await shopApi(s, 'createAndDeliver', mk({ phone: '9000000930', received: '40', via: 'cash' })); await shopApi(s, 'createAndDeliver', mk({ phone: '9000000101', pay: 'credit' }));
+  const sum0 = await s.p.evaluate(() => window.H.totalDue()); const csv = await s.p.evaluate(() => window.H.ledgerCsvRows(window.H.ledger.data).map(r => r.join('\t')).join('\n')); assert.ok(csv.includes('9000000930')); assert.ok(sum0 > 0);
+  const chk = await s.p.evaluate(() => window.H.ledger.data.customers.every(c => { const m = window.H.model.summary(c); return m.dues - m.advance === window.H.balanceOf(c); })); eq(chk, true);
+});
+test('Create order screen in Hindi and Telugu: translated, no English left, fits 375px and 320px', async s => {
+  await s.demo();
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await s.go('#/admin/orders/new'); await s.p.reload(); await s.p.waitForSelector('#nc-name');
+      await s.p.click('[data-np-inc="demo-atta"]'); await s.p.fill('#nc-received', '50'); await s.p.selectOption('#nc-via', 'upi'); await s.p.selectOption('#nc-mode', 'delivery');
+      const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(Customer name|Products|Create order|Received now|Order total|Search|New order|Phone number|Payment)\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } }
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];

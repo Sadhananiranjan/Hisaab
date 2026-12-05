@@ -29,6 +29,9 @@ const orderExtras = o => {
   if (typeof o.expectedOn === 'string' && validDate(o.expectedOn)) out.expectedOn = o.expectedOn;
   if (typeof o.note === 'string' && o.note.trim()) out.note = o.note.trim().slice(0, 200);
   if (o.createdBy === 'customer' || o.createdBy === 'shopkeeper') out.createdBy = o.createdBy;
+  /* Part payment taken when a shopkeeper creates the order: recorded in the ledger on delivery. */
+  if (Number.isInteger(o.paidNow) && o.paidNow > 0 && (o.paidVia === 'cash' || o.paidVia === 'upi') && Array.isArray(o.items) &&
+    o.paidNow < o.items.reduce((t, i) => t + (Number(i.paise) * Number(i.qty) || 0), 0)) { out.paidNow = o.paidNow; out.paidVia = o.paidVia; }
   if (Array.isArray(o.history)) {
     const list = o.history.filter(h => isObject(h) && HISTORY_STATUSES.includes(h.status)).slice(0, 20)
       .map(h => ({ status: h.status, on: typeof h.on === 'string' && validDate(h.on) ? h.on : '', at: typeof h.at === 'string' && /^\d\d:\d\d$/.test(h.at) ? h.at : '' }));
@@ -59,7 +62,7 @@ H.normaliseStore = data => {
     });
     if (o.total !== total) bad();
     const base = { ...o, address: String(o.address || ''), paid: !!o.paid, posted: !!o.posted };
-    ['expectedOn', 'note', 'createdBy', 'history'].forEach(k => { delete base[k]; });
+    ['expectedOn', 'note', 'createdBy', 'history', 'paidNow', 'paidVia'].forEach(k => { delete base[k]; });
     return { ...base, ...orderExtras(o) };
   });
   const phone = data.settings && H.validPhone(data.settings.phone) ? data.settings.phone : '';
@@ -181,21 +184,27 @@ H.placeOrder = (input, expectedTotal) => {
   if (!lines.length) fail('eCartEmpty');
   if (lines.some(l => l.problem)) fail('eCartProblem');
   if (H.cartTotal() !== expectedTotal) fail('eCartChanged');
-  const next = H.shopBox.copy();
-  const items = lines.map(l => {
+  const order = addOrderTo(H.shopBox.copy(), { name, phone, address, mode: input.mode, pay: input.pay, lines, total: expectedTotal, createdBy: 'customer' });
+  saveCart({});
+  return order;
+};
+/* The one place where a new order is built and its stock is taken. Customers and shopkeepers both come through here,
+   so stock can only be taken once per order, in the same save that stores the order. */
+function addOrderTo(next, o) {
+  const items = o.lines.map(l => {
     const p = next.products.find(x => x.id === l.pid);
     p.stock -= l.qty;
     return { pid: p.id, name: p.name, names: p.names, unit: p.unit, paise: p.paise, qty: l.qty };
   });
   next.seq += 1;
-  const order = { id: newId('o'), no: 1000 + next.seq, date: today(), customer: { name, phone }, mode: input.mode,
-    address: input.mode === 'delivery' ? address : '', pay: input.pay, items, total: expectedTotal, status: 'placed', paid: false, posted: false,
-    createdBy: 'customer', history: [{ status: 'placed', on: today(), at: H.nowTime() }] };
+  const order = { id: newId('o'), no: 1000 + next.seq, date: today(), customer: { name: o.name, phone: o.phone }, mode: o.mode,
+    address: o.mode === 'delivery' ? o.address : '', pay: o.pay, items, total: o.total, status: 'placed', paid: !!o.paid, posted: false,
+    createdBy: o.createdBy, history: [{ status: 'placed', on: today(), at: H.nowTime() }] };
+  Object.assign(order, o.extra || {});
   next.orders.push(order);
   fail(H.shopBox.commit(next));
-  saveCart({});
   return order;
-};
+}
 
 function editOrder(id, allowed, change) {
   const next = H.shopBox.copy();
@@ -296,6 +305,8 @@ H.deliverOrder = id => {
     H.model.addOrder(db, c, { order: key, date, paise: order.total, note: H.t('orderNote', { no: order.no }), extra: { orderId: id } });
     if (order.pay !== 'credit' && order.paid && !H.paymentEntry(id)) {
       H.model.addPayment(db, c, { order: key, paise: order.total, date, method: order.pay, note: H.t('orderPaidNote', { no: order.no }), extra: { orderPay: id } });
+    } else if (order.paidNow && !H.paymentEntry(id)) { /* part payment taken when the shopkeeper created the order */
+      H.model.addPayment(db, c, { order: key, paise: order.paidNow, date, method: order.paidVia, note: H.t('orderPaidNote', { no: order.no }), extra: { orderPay: id } });
     }
     fail(H.ledger.commit(db));
     posted = true;
@@ -312,13 +323,73 @@ H.deliverOrder = id => {
   }
 };
 
+/* ---------- orders created by the shopkeeper (Stage 4) ---------- */
+const usedTokens = new Set();
+/* input: { name, phone, mode, address, items: [{pid, qty}], pay, received, via, confirmUpi, expectedOn, note, token }.
+   Prices come only from the catalogue. Nothing is saved unless every check passes, and the order and its stock change are one save. */
+H.createShopOrder = input => {
+  H.shopBox.reload();
+  if (input.token && usedTokens.has(input.token)) fail('eDupOrder');
+  const name = String(input.name || '').trim(), phone = H.normalisePhone(input.phone), address = String(input.address || '').trim();
+  if (!name) fail('eName');
+  if (!phone) fail('ePhone');
+  if (!['delivery', 'pickup'].includes(input.mode)) fail('eMode');
+  if (input.mode === 'delivery' && address.length < 8) fail('eAddress');
+  if (!['cash', 'upi', 'credit'].includes(input.pay)) fail('ePay');
+  const want = new Map();
+  (Array.isArray(input.items) ? input.items : []).forEach(i => {
+    if (!i || typeof i.pid !== 'string' || !Number.isInteger(i.qty) || i.qty < 0) fail('eCartProblem');
+    if (i.qty) want.set(i.pid, (want.get(i.pid) || 0) + i.qty);
+  });
+  if (!want.size) fail('eCartEmpty');
+  const lines = [...want].map(([pid, qty]) => {
+    const p = H.product(pid);
+    if (!p) fail('eCartProblem');
+    if (qty > p.stock) throw new AppError('eOrdShort', { name: H.productName(p), n: p.stock });
+    return { pid, qty, total: p.paise * qty };
+  });
+  const total = lines.reduce((t, l) => t + l.total, 0);
+  /* Money received now: blank or 0 means nothing received. */
+  const got = String(input.received ?? '').trim() === '' ? 0 : H.toPaise(input.received);
+  if (got === null) fail('eRecvBad');
+  if (got > total) fail('eRecvOver');
+  let pay = input.pay, paid = false, extra = {};
+  if (got > 0) {
+    if (input.via !== 'cash' && input.via !== 'upi') fail('eRecvMethod');
+    if (input.via === 'upi' && !input.confirmUpi) fail('eRecvConfirm');
+    if (got === total) { pay = input.via; paid = true; }
+    else { pay = 'credit'; extra = { paidNow: got, paidVia: input.via }; }
+  }
+  const day = String(input.expectedOn || '').trim(), text = String(input.note || '').trim();
+  if (day && !validDate(day)) fail('eExpected');
+  if (day && day < today()) fail('eExpectedEarly');
+  if (text.length > 200) fail('eNoteLong');
+  if (day) extra.expectedOn = day;
+  if (text) extra.note = text;
+  const order = addOrderTo(H.shopBox.copy(), { name, phone, address, mode: input.mode, pay, paid, lines, total, createdBy: 'shopkeeper', extra });
+  if (input.token) usedTokens.add(input.token);
+  return order;
+};
+/* Counter sale: create and deliver in one go. If delivery cannot be completed, the new order and its stock change are taken back,
+   so a failed save never leaves a half-made sale. */
+H.createAndDeliver = input => {
+  H.shopBox.reload();
+  const before = H.shopBox.raw, token = input.token;
+  if (token && usedTokens.has(token)) fail('eDupOrder');
+  const order = H.createShopOrder({ ...input, token: undefined });
+  try { H.deliverOrder(order.id); }
+  catch (e) { H.shopBox.restore(before); throw e; }
+  if (token) usedTokens.add(token);
+  return H.order(order.id);
+};
+
 H.delivered = () => store().orders.filter(o => o.status === 'delivered');
 H.sum = list => list.reduce((s, o) => s + o.total, 0);
 
 const acceptedOn = o => { const h = (o.history || []).find(x => x.status === 'accepted'); return h ? h.on : ''; };
 H.ordersCsvRows = list => [['Order', 'Ordered on', 'Delivered on', 'Customer', 'Phone', 'Status', 'Payment method', 'Payment', 'Items', 'Total', 'Accepted on', 'Expected on', 'Created by', 'Note'],
   ...[...list].sort((a, b) => b.no - a.no).map(o => [o.no, o.date, o.deliveredOn || '', o.customer.name, o.customer.phone, o.status, o.pay,
-    o.pay === 'credit' ? (o.posted ? 'in ledger' : 'not in ledger') : o.posted ? (o.paid ? 'paid, in ledger' : 'in ledger, not paid') : o.paid ? 'marked paid' : 'not marked paid',
+    o.pay === 'credit' ? (o.paidNow ? (o.posted ? 'in ledger, part payment recorded' : 'not in ledger, part payment on delivery') : o.posted ? 'in ledger' : 'not in ledger') : o.posted ? (o.paid ? 'paid, in ledger' : 'in ledger, not paid') : o.paid ? 'marked paid' : 'not marked paid',
     o.items.map(i => `${i.qty} x ${i.name} (${i.unit})`).join('; '), H.plain(o.total), acceptedOn(o), o.expectedOn || '', o.createdBy || '', o.note || ''])];
 H.salesCsvRows = () => {
   const rows = [['Delivered on', 'Order', 'Product', 'Unit', 'Quantity', 'Unit price', 'Line total']];
