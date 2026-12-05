@@ -22,6 +22,21 @@ H.blankStore = () => ({ version: 1, seq: 0, demo: false, settings: { phone: '' }
 const count = v => Number.isInteger(v) && v >= 0 && v <= MAX_STOCK;
 const price = v => Number.isInteger(v) && v > 0 && v <= 1e13;
 
+/* Optional order tracking fields (Module 3). Orders saved before have none and are left exactly as they were. */
+const HISTORY_STATUSES = ['placed', 'accepted', 'delivered', 'cancelled'];
+const orderExtras = o => {
+  const out = {};
+  if (typeof o.expectedOn === 'string' && validDate(o.expectedOn)) out.expectedOn = o.expectedOn;
+  if (typeof o.note === 'string' && o.note.trim()) out.note = o.note.trim().slice(0, 200);
+  if (o.createdBy === 'customer' || o.createdBy === 'shopkeeper') out.createdBy = o.createdBy;
+  if (Array.isArray(o.history)) {
+    const list = o.history.filter(h => isObject(h) && HISTORY_STATUSES.includes(h.status)).slice(0, 20)
+      .map(h => ({ status: h.status, on: typeof h.on === 'string' && validDate(h.on) ? h.on : '', at: typeof h.at === 'string' && /^\d\d:\d\d$/.test(h.at) ? h.at : '' }));
+    if (list.length) out.history = list;
+  }
+  return out;
+};
+H.nowTime = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 H.normaliseStore = data => {
   const bad = () => { throw new AppError('eBadData'); };
   if (!isObject(data) || data.version !== 1 || !Array.isArray(data.products) || !Array.isArray(data.orders)) bad();
@@ -43,7 +58,9 @@ H.normaliseStore = data => {
       total += i.paise * i.qty;
     });
     if (o.total !== total) bad();
-    return { ...o, address: String(o.address || ''), paid: !!o.paid, posted: !!o.posted };
+    const base = { ...o, address: String(o.address || ''), paid: !!o.paid, posted: !!o.posted };
+    ['expectedOn', 'note', 'createdBy', 'history'].forEach(k => { delete base[k]; });
+    return { ...base, ...orderExtras(o) };
   });
   const phone = data.settings && H.validPhone(data.settings.phone) ? data.settings.phone : '';
   return { version: 1, seq: orders.reduce((m, o) => Math.max(m, o.no - 1000), Number.isInteger(data.seq) ? data.seq : 0),
@@ -172,7 +189,8 @@ H.placeOrder = (input, expectedTotal) => {
   });
   next.seq += 1;
   const order = { id: newId('o'), no: 1000 + next.seq, date: today(), customer: { name, phone }, mode: input.mode,
-    address: input.mode === 'delivery' ? address : '', pay: input.pay, items, total: expectedTotal, status: 'placed', paid: false, posted: false };
+    address: input.mode === 'delivery' ? address : '', pay: input.pay, items, total: expectedTotal, status: 'placed', paid: false, posted: false,
+    createdBy: 'customer', history: [{ status: 'placed', on: today(), at: H.nowTime() }] };
   next.orders.push(order);
   fail(H.shopBox.commit(next));
   saveCart({});
@@ -184,10 +202,28 @@ function editOrder(id, allowed, change) {
   const o = next.orders.find(x => x.id === id);
   if (!o) fail('eGone');
   if (!allowed.includes(o.status)) fail('eOrderState');
+  const was = o.status;
   change(o, next);
+  if (o.status !== was) {
+    /* An order saved before status history existed gets its earlier steps filled in, so the timeline is complete. */
+    const history = Array.isArray(o.history) ? [...o.history] : [{ status: 'placed', on: o.date, at: '' }, ...(was === 'accepted' ? [{ status: 'accepted', on: '', at: '' }] : [])];
+    history.push({ status: o.status, on: today(), at: H.nowTime() });
+    o.history = history.slice(-20);
+  }
   fail(H.shopBox.commit(next));
   return o;
 }
+/* Expected delivery date and a short note, while the order is still open. */
+H.setOrderDetails = (id, { expectedOn, note }) => {
+  const day = String(expectedOn || '').trim(), text = String(note || '').trim();
+  if (day && !validDate(day)) fail('eExpected');
+  if (text.length > 200) fail('eNoteLong');
+  return editOrder(id, ['placed', 'accepted'], o => {
+    if (day && day < o.date) fail('eExpectedEarly');
+    if (day) o.expectedOn = day; else delete o.expectedOn;
+    if (text) o.note = text; else delete o.note;
+  });
+};
 H.acceptOrder = id => editOrder(id, ['placed'], o => { o.status = 'accepted'; });
 H.cancelOrder = id => editOrder(id, ['placed', 'accepted'], (o, next) => {
   if (H.creditEntry(o.id)) fail('eOrderPosted');
@@ -279,10 +315,11 @@ H.deliverOrder = id => {
 H.delivered = () => store().orders.filter(o => o.status === 'delivered');
 H.sum = list => list.reduce((s, o) => s + o.total, 0);
 
-H.ordersCsvRows = list => [['Order', 'Ordered on', 'Delivered on', 'Customer', 'Phone', 'Status', 'Payment method', 'Payment', 'Items', 'Total'],
+const acceptedOn = o => { const h = (o.history || []).find(x => x.status === 'accepted'); return h ? h.on : ''; };
+H.ordersCsvRows = list => [['Order', 'Ordered on', 'Delivered on', 'Customer', 'Phone', 'Status', 'Payment method', 'Payment', 'Items', 'Total', 'Accepted on', 'Expected on', 'Created by', 'Note'],
   ...[...list].sort((a, b) => b.no - a.no).map(o => [o.no, o.date, o.deliveredOn || '', o.customer.name, o.customer.phone, o.status, o.pay,
     o.pay === 'credit' ? (o.posted ? 'in ledger' : 'not in ledger') : o.posted ? (o.paid ? 'paid, in ledger' : 'in ledger, not paid') : o.paid ? 'marked paid' : 'not marked paid',
-    o.items.map(i => `${i.qty} x ${i.name} (${i.unit})`).join('; '), H.plain(o.total)])];
+    o.items.map(i => `${i.qty} x ${i.name} (${i.unit})`).join('; '), H.plain(o.total), acceptedOn(o), o.expectedOn || '', o.createdBy || '', o.note || ''])];
 H.salesCsvRows = () => {
   const rows = [['Delivered on', 'Order', 'Product', 'Unit', 'Quantity', 'Unit price', 'Line total']];
   [...H.delivered()].sort((a, b) => String(b.deliveredOn).localeCompare(String(a.deliveredOn)) || b.no - a.no)

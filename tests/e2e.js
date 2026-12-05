@@ -1166,6 +1166,87 @@ test('Orders report shows what happened in the ledger', async s => {
   const rows = await s.p.evaluate(() => window.H.ordersCsvRows(window.H.shopBox.data.orders)); assert.ok(rows.some(r => r[7] === 'paid, in ledger'));
 });
 
+/* ================= Module 3, Stage 2: order tracking fields and status history ================= */
+group('Module 3 stage 2: order tracking fields');
+const lastOrder = async s => (await s.store()).orders.at(-1);
+const apiErr = (s, fn, ...args) => s.p.evaluate(([f, a]) => { try { return { ok: window.H[f](...a) ? 'ok' : 'ok' }; } catch (e) { return { err: e.key }; } }, [fn, args]);
+test('A storefront order is stamped as made by the customer, with a dated and timed first step', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000801');
+  eq(o.createdBy, 'customer'); eq(o.history.length, 1); eq(o.history[0].status, 'placed'); eq(o.history[0].on, '2026-12-01'); assert.match(o.history[0].at, /^\d\d:\d\d$/);
+  eq(o.expectedOn, undefined); eq(o.note, undefined);
+});
+test('Accept, deliver and cancel each add exactly one dated history step; repeating them adds nothing', async s => {
+  await s.demo(); const a = await storeOrder(s, 'cash', '9000000802'); const b = await storeOrder(s, 'cash', '9000000803'); await s.go('#/admin/orders');
+  await s.p.click(`[data-accept="${a.id}"]`); eq(await apiErr(s, 'acceptOrder', a.id).then(r => r.err), 'eOrderState');
+  await s.p.click(`[data-paid="${a.id}"]`); await s.p.click(`[data-deliver="${a.id}"]`); eq(await apiErr(s, 'deliverOrder', a.id).then(r => r.err), 'eOrderState');
+  await s.twice(`[data-cancel="${b.id}"]`); eq(await apiErr(s, 'cancelOrder', b.id).then(r => r.err), 'eOrderState');
+  const st = (await s.store()).orders; const A = st.find(o => o.id === a.id), B = st.find(o => o.id === b.id);
+  assert.deepStrictEqual(A.history.map(h => h.status), ['placed', 'accepted', 'delivered']); assert.deepStrictEqual(B.history.map(h => h.status), ['placed', 'cancelled']);
+  assert.ok(A.history.every(h => h.on === '2026-12-01' && /^\d\d:\d\d$/.test(h.at))); eq(A.deliveredOn, '2026-12-01');
+});
+test('Accepting an order never touches the ledger; delivering adds one order entry (and one payment if paid), never more', async s => {
+  await s.demo(); const o = await storeOrder(s, 'upi', '9000000804'); await s.go('#/admin/orders'); const before = await s.p.evaluate(() => localStorage.getItem('hisaab.v1'));
+  await s.p.click(`[data-accept="${o.id}"]`); await apiErr(s, 'acceptOrder', o.id); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), before);
+  await s.p.click(`[data-paid="${o.id}"]`); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), before);
+  await s.p.click(`[data-deliver="${o.id}"]`); await apiErr(s, 'deliverOrder', o.id); await apiErr(s, 'setPaid', o.id, true);
+  const e = (await custOf(s, '9000000804')).entries; eq(e.filter(x => x.kind === 'order').length, 1); eq(e.filter(x => x.kind === 'payment').length, 1);
+  eq((await lastOrder(s)).history.filter(h => h.status === 'delivered').length, 1);
+});
+test('Cancel restores stock once and records the step; no ledger entry is made', async s => {
+  await s.demo(); const stock = async () => (await s.store()).products.find(p => p.id === 'demo-atta').stock; const s0 = await stock();
+  const o = await storeOrder(s, 'credit', '9000000805'); eq(await stock(), s0 - 1); await s.go('#/admin/orders'); await s.twice(`[data-cancel="${o.id}"]`); eq(await stock(), s0);
+  await apiErr(s, 'cancelOrder', o.id); eq(await stock(), s0); eq(await custOf(s, '9000000805'), undefined);
+});
+test('Orders saved before this version load unchanged; their timeline is completed on the first status change', async s => {
+  await s.demo(); const before = await s.store(); const legacy = before.orders.filter(o => !o.history); assert.ok(legacy.length >= 4);
+  assert.ok(legacy.every(o => o.createdBy === undefined && o.expectedOn === undefined && o.note === undefined));
+  const accepted = legacy.find(o => o.status === 'accepted'); assert.ok(accepted, 'demo has an accepted order'); await s.go('#/admin/orders'); await s.p.reload();
+  const same = await s.store(); assert.deepStrictEqual(same.orders.map(o => Object.keys(o).sort()), before.orders.map(o => Object.keys(o).sort()));
+  await s.p.click(`[data-deliver="${accepted.id}"]`).catch(async () => { await s.twice(`[data-deliver="${accepted.id}"]`); });
+  const o = (await s.store()).orders.find(x => x.id === accepted.id); assert.deepStrictEqual(o.history.map(h => h.status), ['placed', 'accepted', 'delivered']);
+  eq(o.history[0].on, accepted.date); eq(o.history[1].on, ''); eq(o.history[2].on, '2026-12-01');
+});
+test('Expected date and note: saved while the order is open, trimmed, clearable; status, history and ledger untouched', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000806'); const ledger = await s.p.evaluate(() => localStorage.getItem('hisaab.v1'));
+  await s.p.evaluate(i => window.H.setOrderDetails(i, { expectedOn: '2026-12-05', note: '  Leave with neighbour  ' }), o.id);
+  let x = await lastOrder(s); eq(x.expectedOn, '2026-12-05'); eq(x.note, 'Leave with neighbour'); eq(x.status, 'placed'); eq(x.history.length, 1); eq(await s.p.evaluate(() => localStorage.getItem('hisaab.v1')), ledger);
+  await s.p.evaluate(i => window.H.setOrderDetails(i, { expectedOn: '', note: '' }), o.id); x = await lastOrder(s); eq(x.expectedOn, undefined); eq(x.note, undefined);
+});
+test('Expected date and note: invalid values are refused and nothing changes', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000807'); const raw = await s.raw();
+  eq((await apiErr(s, 'setOrderDetails', o.id, { expectedOn: '2026-13-45', note: '' })).err, 'eExpected');
+  eq((await apiErr(s, 'setOrderDetails', o.id, { expectedOn: '2026-11-30', note: '' })).err, 'eExpectedEarly');
+  eq((await apiErr(s, 'setOrderDetails', o.id, { expectedOn: '', note: 'x'.repeat(201) })).err, 'eNoteLong'); eq((await apiErr(s, 'setOrderDetails', 'nope', { expectedOn: '', note: '' })).err, 'eGone');
+  eq(await s.raw(), raw);
+  await s.go('#/admin/orders'); await s.p.click(`[data-cancel="${o.id}"]`); await s.p.click(`[data-cancel="${o.id}"]`); eq((await apiErr(s, 'setOrderDetails', o.id, { expectedOn: '2026-12-03', note: '' })).err, 'eOrderState');
+});
+test('Stored tracking fields are cleaned on load: bad dates, unknown statuses and oversized notes are dropped', async s => {
+  await s.demo(); const r = await s.p.evaluate(() => { const st = JSON.parse(localStorage.getItem('hisaab.store.v1')); const o = st.orders[0];
+    Object.assign(o, { expectedOn: 'soon', note: 'n'.repeat(500), createdBy: 'robot', history: [{ status: 'placed', on: '2026-11-01', at: '09:05' }, { status: 'teleported', on: '2026-11-02', at: '10:00' }, { status: 'accepted', on: 'x', at: '9:5' }] });
+    const n = window.H.normaliseStore(st).orders[0]; return { e: n.expectedOn, note: n.note.length, c: n.createdBy, h: n.history }; });
+  eq(r.e, undefined); eq(r.note, 200); eq(r.c, undefined); assert.deepStrictEqual(r.h, [{ status: 'placed', on: '2026-11-01', at: '09:05' }, { status: 'accepted', on: '', at: '' }]);
+});
+test('Backup keeps the new order fields (full backup restored into a fresh session)', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000808'); await s.p.evaluate(i => window.H.setOrderDetails(i, { expectedOn: '2026-12-06', note: 'Gate code 42' }), o.id);
+  await s.go('#/admin/orders'); await s.p.click(`[data-accept="${o.id}"]`); const before = (await s.store()).orders.at(-1); const b = await s.p.evaluate(() => window.H.fullBackup());
+  await s.p.evaluate(() => localStorage.clear()); await s.p.reload(); await s.import(b); has(await s.text('#import-msg'), 'Imported');
+  assert.deepStrictEqual((await s.store()).orders.at(-1), before);
+});
+test('Orders report: old columns stay in place; accepted date, expected date, creator and note are added at the end', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000809'); await s.p.evaluate(i => window.H.setOrderDetails(i, { expectedOn: '2026-12-04', note: 'Call first' }), o.id);
+  await s.go('#/admin/orders'); await s.p.click(`[data-accept="${o.id}"]`);
+  const rows = await s.p.evaluate(() => window.H.ordersCsvRows(window.H.shopBox.data.orders));
+  assert.deepStrictEqual(rows[0], ['Order', 'Ordered on', 'Delivered on', 'Customer', 'Phone', 'Status', 'Payment method', 'Payment', 'Items', 'Total', 'Accepted on', 'Expected on', 'Created by', 'Note']);
+  const mine = rows.find(r => r[0] === o.no); assert.deepStrictEqual(mine.slice(10), ['2026-12-01', '2026-12-04', 'customer', 'Call first']); eq(mine[5], 'accepted');
+  const old = rows.find(r => r[0] === 1001); assert.deepStrictEqual(old.slice(10), ['', '', '', '']);
+});
+test('The order card shows the dated history, expected date and note (and its labels in Hindi and Telugu)', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000810'); await s.p.evaluate(i => window.H.setOrderDetails(i, { expectedOn: '2026-12-04', note: 'Call first' }), o.id);
+  await s.go('#/admin/orders'); await s.p.click(`[data-accept="${o.id}"]`);
+  const card = `[data-order="${o.id}"]`; has(await s.text(card + ' [data-history]'), '→'); has(await s.text(card + ' [data-history]'), '1 Dec 2026'); has(await s.text(card + ' [data-expected]'), 'Expected 4 Dec 2026'); has(await s.text(card + ' [data-note]'), 'Note: Call first');
+  for (const [lang, w] of [['hi', 'अपेक्षित'], ['te', 'ఆశించిన తేదీ']]) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang); await s.p.reload(); await s.p.waitForSelector(card); has(await s.text(card + ' [data-expected]'), w); }
+});
+
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];

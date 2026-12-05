@@ -1,0 +1,5 @@
+"Order","Ordered on","Delivered on","Customer","Phone","Status","Payment method","Payment","Items","Total","Accepted on","Expected on","Created by","Note"
+"1007","2026-12-01","","Kiran Das","9000000902","accepted","credit","not in ledger","1 x Whole Wheat Atta (5 kg)","265.00","2026-12-01","2026-12-03","customer",""
+"1006","2026-12-01","2026-12-01","Sunita Rao","9000000901","delivered","cash","paid, in ledger","1 x Whole Wheat Atta (5 kg)","265.00","2026-12-01","2026-12-04","customer","Call before delivery"
+"1005","2026-12-01","","Ravi Kumar","9000000101","placed","credit","not in ledger","2 x Sugar (1 kg); 1 x Turmeric Powder (200 g)","158.00","","","",""
+"1003","2026-12-01","2026-12-01","Sunita Sharma","9000000104","delivered","cash","marked paid","1 x Sona Masoori Rice (5 kg); 2 x Toor Dal (1 kg)","660.00","","","",""

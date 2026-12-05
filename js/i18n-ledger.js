@@ -7,6 +7,7 @@ const T = {
 en: {
   orderPaidNote:'Payment for store order #{no}', eUnpayPosted:'This payment is already in the customer ledger, so it cannot be unmarked here. Reverse it on the customer page instead.',
   payPosted:'Recorded in the customer ledger: order {amt}, paid {paid}, still to pay {out}.', payWillPaid:'On delivery the order and its {method} payment will be recorded in the customer ledger, leaving nothing to pay.', payWillUnpaid:'On delivery the order will be added to the customer ledger as unpaid. Mark it paid to record the payment.',
+  expectedOn:'Expected {date}', noteLine:'Note: {note}', eExpected:'Enter a valid expected delivery date.', eNoteLong:'The note is too long (200 characters at most).', eExpectedEarly:'The expected date is before the order date.',
   tCredit:'Credit (no order)', tOrder:'New order', tReturn:'Return', tRefund:'Refund', tUseAdv:'Use advance',
   help_credit:'Money the customer owes that is not tied to an order (like the old Hisaab entries).',
   help_payment:'Money received. Choose what it is for.',
@@ -53,6 +54,7 @@ en: {
 hi: {
   orderPaidNote:'स्टोर ऑर्डर #{no} का भुगतान', eUnpayPosted:'यह भुगतान ग्राहक खाते में दर्ज हो चुका है, इसलिए यहाँ से हटाया नहीं जा सकता। ग्राहक पेज पर इसे उलटें।',
   payPosted:'ग्राहक खाते में दर्ज: ऑर्डर {amt}, चुकाया {paid}, बाकी {out}।', payWillPaid:'डिलीवरी पर ऑर्डर और उसका {method} भुगतान ग्राहक खाते में दर्ज होगा, कुछ बाकी नहीं रहेगा।', payWillUnpaid:'डिलीवरी पर ऑर्डर ग्राहक खाते में बिना भुगतान के जुड़ेगा। भुगतान दर्ज करने के लिए उसे चुकता चिह्नित करें।',
+  expectedOn:'अपेक्षित {date}', noteLine:'नोट: {note}', eExpected:'अपेक्षित डिलीवरी की सही तारीख लिखें।', eNoteLong:'नोट बहुत लंबा है (अधिकतम 200 अक्षर)।', eExpectedEarly:'अपेक्षित तारीख ऑर्डर की तारीख से पहले की है।',
   tCredit:'उधार (बिना ऑर्डर)', tOrder:'नया ऑर्डर', tReturn:'वापसी', tRefund:'रिफंड', tUseAdv:'अग्रिम इस्तेमाल करें',
   help_credit:'ग्राहक पर बकाया रकम जो किसी ऑर्डर से जुड़ी नहीं है (पुरानी Hisaab एंट्री जैसी)।',
   help_payment:'मिली हुई रकम। चुनें कि यह किसके लिए है।',
@@ -99,6 +101,7 @@ hi: {
 te: {
   orderPaidNote:'స్టోర్ ఆర్డర్ #{no} చెల్లింపు', eUnpayPosted:'ఈ చెల్లింపు ఇప్పటికే ఖాతాదారు ఖాతాలో నమోదైంది, కాబట్టి ఇక్కడ తొలగించలేరు. ఖాతాదారు పేజీలో దీన్ని రివర్స్ చేయండి.',
   payPosted:'ఖాతాదారు ఖాతాలో నమోదైంది: ఆర్డర్ {amt}, చెల్లించినది {paid}, మిగిలింది {out}.', payWillPaid:'డెలివరీ సమయంలో ఆర్డర్, దాని {method} చెల్లింపు ఖాతాదారు ఖాతాలో నమోదవుతాయి, ఏదీ మిగలదు.', payWillUnpaid:'డెలివరీ సమయంలో ఆర్డర్ చెల్లించనిదిగా ఖాతాదారు ఖాతాలో చేరుతుంది. చెల్లింపు నమోదు చేయడానికి దాన్ని చెల్లించినట్లు గుర్తించండి.',
+  expectedOn:'ఆశించిన తేదీ {date}', noteLine:'గమనిక: {note}', eExpected:'ఆశించిన డెలివరీ తేదీని సరిగా రాయండి.', eNoteLong:'గమనిక చాలా పొడవు (గరిష్ఠంగా 200 అక్షరాలు).', eExpectedEarly:'ఆశించిన తేదీ ఆర్డర్ తేదీ కంటే ముందుది.',
   tCredit:'అప్పు (ఆర్డర్ లేకుండా)', tOrder:'కొత్త ఆర్డర్', tReturn:'రిటర్న్', tRefund:'రీఫండ్', tUseAdv:'అడ్వాన్స్ వాడండి',
   help_credit:'ఆర్డర్‌తో సంబంధం లేని, ఖాతాదారు ఇవ్వాల్సిన మొత్తం (పాత Hisaab ఎంట్రీల లాగా).',
   help_payment:'అందిన మొత్తం. ఇది దేనికో ఎంచుకోండి.',
