@@ -1623,6 +1623,42 @@ test('Ledger CSV round trip and totals still work with the new orders (Module 2 
   const sum0 = await s.p.evaluate(() => window.H.totalDue()); const csv = await s.p.evaluate(() => window.H.ledgerCsvRows(window.H.ledger.data).map(r => r.join('\t')).join('\n')); assert.ok(csv.includes('9000000930')); assert.ok(sum0 > 0);
   const chk = await s.p.evaluate(() => window.H.ledger.data.customers.every(c => { const m = window.H.model.summary(c); return m.dues - m.advance === window.H.balanceOf(c); })); eq(chk, true);
 });
+test('Final review matrix: cash/UPI/credit with zero or blank, partial and full payment — ledger, balances, stock and no duplicates, by both routes', async s => {
+  await s.demo(); await s.p.evaluate(() => window.H.changeStock('demo-atta', 100)); const price = (await prod(s, 'demo-atta')).paise, total = price * 2;
+  const scenarios = [ // [label, pay, received, via, confirm, expected payment paise (0 = none), expected status]
+    ['cash blank', 'cash', '', '', false, 0, 'unpaid'], ['cash zero', 'cash', '0', '', false, 0, 'unpaid'],
+    ['upi blank', 'upi', '', '', false, 0, 'unpaid'], ['upi zero', 'upi', '0', 'upi', false, 0, 'unpaid'],
+    ['credit blank', 'credit', '', '', false, 0, 'unpaid'], ['credit zero', 'credit', '0.00', '', false, 0, 'unpaid'],
+    ['part cash', 'credit', '70', 'cash', false, 7000, 'partPaid'], ['part upi', 'cash', '50', 'upi', true, 5000, 'partPaid'],
+    ['full cash', 'credit', String(total / 100), 'cash', false, total, 'paid'], ['full upi', 'cash', String(total / 100), 'upi', true, total, 'paid']];
+  let n = 0;
+  for (const route of ['create-then-deliver', 'counter-sale']) for (const [label, pay, recv, via, conf, paid, status] of scenarios) {
+    const phone = '90000' + String(10000 + n++), stock0 = await stockOf(s, 'demo-atta'); const due0 = await s.p.evaluate(() => window.H.totalDue());
+    const input = mk({ phone, pay, received: recv, via, confirmUpi: conf }); let order;
+    if (route === 'counter-sale') { const rr = await shopApi(s, 'createAndDeliver', input); assert.ok(rr.ok, label + ' ' + JSON.stringify(rr.err)); order = rr.order; }
+    else {
+      order = (await shopApi(s, 'createShopOrder', input)).order; eq(await stockOf(s, 'demo-atta'), stock0 - 2, label + ' stock at creation'); eq(await custOf(s, phone), undefined, label + ' nothing in ledger before delivery');
+      await s.go('#/admin/orders/' + order.id); const btn = `[data-deliver="${order.id}"]`; if (order.pay === 'credit') await s.twice(btn); else await s.p.click(btn); await s.p.waitForSelector('[data-ledger-id]');
+    }
+    const tag = label + ' / ' + route; assert.ok(order, tag); const c = await custOf(s, phone), k = await pocketOf(s, phone, String(order.no));
+    eq(await stockOf(s, 'demo-atta'), stock0 - 2, tag + ': stock taken exactly once, delivery did not take more');
+    const orderRows = c.entries.filter(e => e.type === 'credit'), payRows = c.entries.filter(e => e.type === 'payment');
+    eq(orderRows.length, 1, tag + ' one order entry'); eq(orderRows[0].paise, total, tag + ' order entry = full amount'); eq(payRows.length, paid ? 1 : 0, tag + ' payment entries');
+    if (paid) { eq(payRows[0].paise, paid, tag + ' payment amount'); eq(payRows[0].method, via || 'cash', tag + ' method'); eq(payRows[0].order, String(order.no), tag + ' payment is on this order'); }
+    eq(k.ordered, total, tag); eq(k.paid, paid, tag); eq(k.out, total - paid, tag + ' outstanding'); eq(k.st, status, tag + ' status'); eq(k.adv, 0, tag + ' no advance');
+    eq(await s.p.evaluate(p => window.H.balanceOf(window.H.ledger.data.customers.find(c => c.phone === p)), phone), total - paid, tag + ' customer balance');
+    eq(await s.p.evaluate(() => window.H.totalDue()), due0 + total - paid, tag + ' shop total due moved by exactly the outstanding amount');
+    /* repeating anything must not add entries or take stock */
+    for (const call of [['deliverOrder', order.id], ...(status === 'paid' ? [['setPaid', order.id, true], ['setPaid', order.id, true]] : []), ['cancelOrder', order.id]]) await apiErr(s, call[0], ...call.slice(1));
+    const c2 = await custOf(s, phone); eq(c2.entries.length, paid ? 2 : 1, tag + ' repeat calls added entries'); eq(await stockOf(s, 'demo-atta'), stock0 - 2, tag + ' repeat calls changed stock');
+    const o2 = (await s.store()).orders.find(x => x.id === order.id); eq(o2.status, 'delivered'); eq(o2.posted, true);
+  }
+});
+test('Unpaid cash/UPI order recorded as unpaid: the shopkeeper can later take the full payment ONCE through "Mark paid"', async s => {
+  await s.demo(); const total = (await prod(s, 'demo-atta')).paise * 2; const r = await shopApi(s, 'createAndDeliver', mk({ phone: '9000000960', pay: 'cash' })); let c = await custOf(s, '9000000960');
+  eq(c.entries.length, 1); eq((await pocketOf(s, '9000000960', String(r.order.no))).out, total); await s.go('#/admin/orders/' + r.order.id); await s.p.click(`[data-paid="${r.order.id}"]`);
+  c = await custOf(s, '9000000960'); eq(c.entries.length, 2); eq(c.entries[1].paise, total); eq(c.entries[1].method, 'cash'); await apiErr(s, 'setPaid', r.order.id, true); eq((await custOf(s, '9000000960')).entries.length, 2);
+});
 test('Create order screen in Hindi and Telugu: translated, no English left, fits 375px and 320px', async s => {
   await s.demo();
   for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
