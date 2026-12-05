@@ -1383,7 +1383,7 @@ test('Order detail and list in Hindi and Telugu: no English left over, no missin
 });
 group('Module 3 stage 3 correction: customer-facing order timeline');
 const steps = s => s.p.$$eval('[data-customer-timeline] li', l => l.map(x => ({ k: x.dataset.step, done: x.classList.contains('done'), txt: x.textContent })));
-const LEAK = ['Outstanding', 'outstanding', 'Advance', 'advance', 'Refund', 'Reverse', 'Ledger', 'Net', 'Remind', 'Secret note', 'Open ledger', 'Mark paid', 'Cancel order', 'Save details'];
+const LEAK = ['Outstanding', 'outstanding', 'Advance', 'advance', 'Refund', 'Reverse', 'Ledger', 'ledger', 'Net', 'Remind', 'Secret note', 'Open ledger', 'Mark paid', 'Cancel order', 'Save details'];
 test('Customer timeline: placed order shows Order placed done, accepted and delivered still waiting, plus expected date', async s => {
   await s.demo(); await setDetails(s, 'demo-order-5', { expectedOn: '2026-12-04', note: 'Secret note for me' }); await s.go('#/shop/order/demo-order-5');
   const st = await steps(s); assert.deepStrictEqual(st.map(x => [x.k, x.done]), [['placed', true], ['accepted', false], ['delivered', false]]);
@@ -1411,7 +1411,7 @@ test('Customer timeline shows on the order-placed confirmation page and follows 
 });
 test('Customer pages expose no financial or shopkeeper-only information, even for a delivered credit order with a ledger balance, advance and payments', async s => {
   await s.demo(); const o = await storeOrder(s, 'credit', '9000000101', 'Ravi Kumar'); await setDetails(s, o.id, { expectedOn: '2026-12-03', note: 'Secret note: owes us a lot' });
-  await s.go('#/shop/order/' + o.id); let txt = await s.text('#page'); for (const w of LEAK) assert.ok(!txt.includes(w), 'open page leaks: ' + w);
+  await s.go('#/shop/order/' + o.id); let txt = await s.text('#page'); has(txt, 'Your order will be added to your account after delivery'); for (const w of LEAK) assert.ok(!txt.includes(w), 'open page leaks: ' + w);
   await s.go('#/admin/orders'); await s.twice(`[data-deliver="${o.id}"]`); await s.go('#c/9000000101'); await s.entry('payment', '5000', '2026-12-01', '', 'advance');
   for (const h of ['#/shop/order/' + o.id, '#/shop/orders', '#/shop/confirmed/' + o.id, '#/shop']) {
     await s.go(h); txt = await s.text('#page'); for (const w of LEAK) assert.ok(!txt.includes(w), h + ' leaks: ' + w);
