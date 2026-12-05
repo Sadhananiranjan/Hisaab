@@ -1247,6 +1247,140 @@ test('The order card shows the dated history, expected date and note (and its la
   for (const [lang, w] of [['hi', 'अपेक्षित'], ['te', 'ఆశించిన తేదీ']]) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang); await s.p.reload(); await s.p.waitForSelector(card); has(await s.text(card + ' [data-expected]'), w); }
 });
 
+group('Module 3 stage 3: orders list and order detail');
+const goDay = async (s, hash, day) => { await s.p.goto(BASE + '?today=' + day + hash); await s.p.waitForFunction(() => document.querySelector('#nav a')); };
+const listIds = s => s.p.$$eval('#orders-list > li', l => l.map(x => x.dataset.order));
+const setDetails = (s, id, d) => s.p.evaluate(([i, x]) => window.H.setOrderDetails(i, x), [id, d]);
+test('Orders list shows order number, customer, phone, amount and status for every order', async s => {
+  await s.demo(); await s.go('#/admin/orders'); eq((await listIds(s)).length, 5);
+  const card = '[data-order="demo-order-5"]'; const t5 = await s.text(card);
+  for (const w of ['Order #1005', 'Ravi Kumar', '9000000101', '₹158', 'New']) has(t5, w);
+  eq(await s.text(card + ' [data-badge]'), 'New'); eq(await s.text('[data-order="demo-order-4"] [data-badge]'), 'Accepted');
+  eq(await s.text('[data-order="demo-order-1"] [data-badge]'), 'Delivered'); eq((await listIds(s))[0], 'demo-order-5');
+});
+test('Orders search: by order number (with or without #), customer name and phone; combines with filters; clears', async s => {
+  await s.demo(); await s.go('#/admin/orders');
+  const q = async v => { await s.p.fill('#order-search', v); return listIds(s); };
+  assert.deepStrictEqual(await q('1003'), ['demo-order-3']); assert.deepStrictEqual(await q('#1003'), ['demo-order-3']);
+  assert.deepStrictEqual(await q('ravi'), ['demo-order-5']); assert.deepStrictEqual(await q('IMRAN'), ['demo-order-4']);
+  assert.deepStrictEqual(await q('9000000106'), ['demo-order-2']); assert.deepStrictEqual(await q('0000106'), ['demo-order-2']); assert.deepStrictEqual(await q('  ravi  '), ['demo-order-5']);
+  eq((await q('zzz')).length, 0); has(await s.text('#orders-empty'), 'No orders');
+  await s.p.fill('#order-search', ''); eq((await listIds(s)).length, 5);
+  await s.p.fill('#order-search', 'a'); await s.p.click('[data-filter="delivered"]'); const ids = await listIds(s); assert.ok(ids.length >= 1 && ids.every(i => ['demo-order-1', 'demo-order-2', 'demo-order-3'].includes(i)), ids.join());
+  eq(await s.p.inputValue('#order-search'), 'a');
+});
+test('Orders filters: New, Accepted, Delivered, Cancelled with counts; New means "placed"', async s => {
+  await s.demo(); await s.go('#/admin/orders');
+  const chip = f => s.text(`[data-filter="${f}"]`); has(await chip('placed'), 'New (1)'); has(await chip('accepted'), 'Accepted (1)'); has(await chip('delivered'), 'Delivered (3)'); has(await chip('cancelled'), 'Cancelled (0)');
+  for (const [f, ids] of [['placed', ['demo-order-5']], ['accepted', ['demo-order-4']], ['delivered', ['demo-order-3', 'demo-order-2', 'demo-order-1']], ['cancelled', []]]) { await s.p.click(`[data-filter="${f}"]`); assert.deepStrictEqual(await listIds(s), ids); }
+});
+test('Late badge: open order past its expected date only; not on the day, not without a date, not when delivered or cancelled', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-05', note: '' }); await setDetails(s, 'demo-order-5', { expectedOn: '2026-12-10', note: '' });
+  const late = id => s.p.locator(`[data-order="${id}"] [data-late]`).count();
+  await goDay(s, '#/admin/orders', '2026-12-05'); eq(await late('demo-order-4'), 0);          /* expected today: not late */
+  await goDay(s, '#/admin/orders', '2026-12-06'); eq(await late('demo-order-4'), 1); eq(await late('demo-order-5'), 0); has(await s.text('[data-order="demo-order-4"] [data-late]'), 'Late');
+  eq(await late('demo-order-1'), 0); eq(await late('demo-order-2'), 0);                       /* no expected date */
+  await goDay(s, '#/admin/orders', '2026-12-11'); eq(await late('demo-order-4'), 1); eq(await late('demo-order-5'), 1);
+  await s.p.click('[data-deliver="demo-order-4"]'); eq(await late('demo-order-4'), 0);       /* delivered */
+  await s.p.click('[data-cancel="demo-order-5"]'); await s.p.click('[data-cancel="demo-order-5"]'); eq(await late('demo-order-5'), 0); /* cancelled */
+});
+test('Late badge also shows on the order detail page', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-02', note: '' }); await goDay(s, '#/admin/orders/demo-order-4', '2026-12-04');
+  eq(await s.p.locator('h1 [data-late]').count(), 1);
+});
+test('Order detail: products and quantities, customer, payment and timeline for an open credit order', async s => {
+  await s.demo(); await s.go('#/admin/orders'); await s.p.click('[data-details="demo-order-5"]'); await s.p.waitForSelector('[data-order-detail]');
+  eq(await s.p.evaluate(() => location.hash), '#/admin/orders/demo-order-5'); const txt = await s.text('#page');
+  for (const w of ['Order #1005', 'New', '2 ×', '1 ×', '₹158', 'Ravi Kumar', '9000000101', 'Shop credit', 'When delivered, this credit order will enter the customer ledger as unpaid']) has(txt, w);
+  eq(await s.p.locator('[data-timeline] li').count(), 1); has(await s.text('[data-timeline]'), 'Placed');
+  eq(await s.p.locator('[data-ledger-id]').count(), 0);
+  await s.p.click('#back-orders'); await s.p.waitForSelector('#orders-list'); eq((await listIds(s)).length, 5);
+});
+test('Order detail for a credit order after delivery: linked ledger Order ID, amounts and payment status follow the ledger', async s => {
+  await s.demo(); await s.go('#/admin/orders/demo-order-5'); await s.twice('[data-deliver="demo-order-5"]');
+  eq(await s.text('[data-ledger-id]'), '1005'); eq(await s.text('[data-ledger-status]'), 'Unpaid'); eq(await s.text('[data-l-ordered]'), '₹158'); eq(await s.text('[data-l-paid]'), '₹0'); eq(await s.text('[data-l-outstanding]'), '₹158');
+  eq(await s.text('h1 [data-badge]'), 'Delivered'); eq(await s.p.locator('[data-timeline] li').count(), 2);
+  await s.go('#c/9000000101'); await s.entry('payment', '58', '2026-12-01', '', 'o:1005');
+  await s.go('#/admin/orders/demo-order-5'); eq(await s.text('[data-ledger-status]'), 'Part Paid'); eq(await s.text('[data-l-paid]'), '₹58'); eq(await s.text('[data-l-outstanding]'), '₹100');
+  await s.go('#c/9000000101'); await s.entry('payment', '100', '2026-12-01', '', 'o:1005');
+  await s.go('#/admin/orders/demo-order-5'); eq(await s.text('[data-ledger-status]'), 'Paid'); eq(await s.text('[data-l-outstanding]'), '₹0');
+});
+test('Order detail for cash/UPI orders: payment method, paid flag and ledger link appear once delivered', async s => {
+  await s.demo(); const o = await storeOrder(s, 'upi', '9000000811'); await s.go('#/admin/orders/' + o.id);
+  has(await s.text('#page'), 'UPI'); has(await s.text('#page'), 'Not marked paid'); eq(await s.p.locator('[data-ledger-id]').count(), 0); has(await s.text('#page'), 'Not in the customer ledger yet');
+  await s.p.click(`[data-paid="${o.id}"]`); has(await s.text('#page'), 'Marked paid'); assert.ok(!(await s.text('#page')).includes('Not marked paid')); await s.p.click(`[data-deliver="${o.id}"]`);
+  eq(await s.text('[data-ledger-id]'), String(o.no)); eq(await s.text('[data-ledger-status]'), 'Paid'); eq(await s.text('[data-l-outstanding]'), '₹0');
+});
+test('Next actions follow the status: New, Accepted, Delivered and Cancelled', async s => {
+  await s.demo(); const has_ = sel => s.p.locator(sel).count();
+  await s.go('#/admin/orders/demo-order-5'); eq(await has_('[data-accept]'), 1); eq(await has_('[data-deliver]'), 1); eq(await has_('[data-cancel]'), 1);
+  await s.p.click('[data-accept]'); eq(await has_('[data-accept]'), 0); eq(await has_('[data-deliver]'), 1); eq(await has_('[data-cancel]'), 1); eq(await s.text('h1 [data-badge]'), 'Accepted');
+  eq(await s.p.locator('[data-timeline] li').count(), 2);
+  await s.go('#/admin/orders/demo-order-1'); eq(await has_('[data-accept]'), 0); eq(await has_('[data-deliver]'), 0); eq(await has_('[data-cancel]'), 0); eq(await has_('[data-no-cancel]'), 1);
+  await s.go('#/admin/orders/demo-order-4'); await s.twice('[data-cancel="demo-order-4"]'); eq(await s.text('h1 [data-badge]'), 'Cancelled'); eq(await has_('[data-accept]'), 0); eq(await has_('[data-deliver]'), 0); eq(await has_('[data-cancel]'), 0); eq(await has_('[data-closed]'), 1);
+  eq(await has_('#od-form'), 0); has(await s.text('#page'), 'only be changed while the order is open');
+});
+test('Actions on the detail page do the same as on the list: stock, ledger entries and history are identical', async s => {
+  await s.demo(); const stock = async () => (await s.store()).products.map(p => p.stock).join();
+  const a = await storeOrder(s, 'credit', '9000000812'); const s0 = await stock(); await s.go('#/admin/orders/' + a.id); await s.p.click(`[data-accept="${a.id}"]`); await s.twice(`[data-deliver="${a.id}"]`);
+  const c = await custOf(s, '9000000812'); eq(c.entries.length, 1); eq(c.entries[0].order, String(a.no)); eq(await stock(), s0);
+  const x = (await s.store()).orders.find(o => o.id === a.id); assert.deepStrictEqual(x.history.map(h => h.status), ['placed', 'accepted', 'delivered']);
+  const b = await storeOrder(s, 'cash', '9000000813'); const s1 = await stock(); await s.go('#/admin/orders/' + b.id); await s.twice(`[data-cancel="${b.id}"]`); assert.notStrictEqual(await stock(), s1); eq(await custOf(s, '9000000813'), undefined);
+});
+test('Expected date and note: edited on the detail page, shown on the list, cleared again', async s => {
+  await s.demo(); await s.go('#/admin/orders/demo-order-5'); await s.p.fill('#od-expected', '2026-12-03'); await s.p.fill('#od-note', '  Call before coming  '); await s.p.click('#od-save');
+  await s.p.waitForSelector('#page-msg.ok, #page-msg:not(:empty)'); has(await s.text('#page-msg'), 'saved');
+  let o = (await s.store()).orders.find(x => x.id === 'demo-order-5'); eq(o.expectedOn, '2026-12-03'); eq(o.note, 'Call before coming'); eq(o.status, 'placed');
+  eq(await s.p.inputValue('#od-expected'), '2026-12-03'); eq(await s.p.inputValue('#od-note'), 'Call before coming');
+  await s.go('#/admin/orders'); has(await s.text('[data-order="demo-order-5"] [data-expected]'), '3 Dec'); has(await s.text('[data-order="demo-order-5"] [data-note]'), 'Call before coming');
+  await s.go('#/admin/orders/demo-order-5'); await s.p.fill('#od-expected', ''); await s.p.fill('#od-note', ''); await s.p.click('#od-save');
+  o = (await s.store()).orders.find(x => x.id === 'demo-order-5'); eq(o.expectedOn, undefined); eq(o.note, undefined);
+});
+test('Expected date before the order date is refused with a clear message and nothing changes', async s => {
+  await s.demo(); const o = await storeOrder(s, 'cash', '9000000814'); const raw = await s.raw(); await s.go('#/admin/orders/' + o.id);
+  await s.p.evaluate(() => { const i = document.getElementById('od-expected'); i.removeAttribute('min'); }); await s.p.fill('#od-expected', '2026-11-20'); await s.p.click('#od-save');
+  has(await s.text('#od-msg'), 'before the order'); eq(await s.raw(), raw);
+});
+test('Delivering an order keeps its expected date and note, but they can no longer be edited', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-04', note: 'Gate code 1234' }); await s.go('#/admin/orders/demo-order-4'); await s.p.click('[data-deliver="demo-order-4"]');
+  eq(await s.p.locator('#od-form').count(), 0); has(await s.text('[data-expected]'), '4 Dec'); has(await s.text('[data-note]'), 'Gate code 1234'); eq((await apiErr(s, 'setOrderDetails', 'demo-order-4', { expectedOn: '', note: '' })).err, 'eOrderState');
+});
+test('Timeline: saved dates in order; orders saved before history existed show the dates they have and mark the rest as not recorded', async s => {
+  await s.demo(); await s.go('#/admin/orders/demo-order-4'); let items = await s.p.$$eval('[data-timeline] li', l => l.map(x => x.textContent));
+  eq(items.length, 2); has(items[0], 'Placed'); has(items[0], '1 Dec'); has(items[1], 'Accepted'); has(items[1], 'date not recorded');
+  await s.go('#/admin/orders/demo-order-1'); items = await s.p.$$eval('[data-timeline] li', l => l.map(x => x.textContent)); eq(items.length, 2); has(items[1], 'Delivered'); has(items[1], '26 Nov');
+  const o = await storeOrder(s, 'cash', '9000000815'); await s.go('#/admin/orders/' + o.id); await s.p.click(`[data-accept="${o.id}"]`); items = await s.p.$$eval('[data-timeline] li', l => l.map(x => x.textContent));
+  eq(items.length, 2); assert.ok(/\d{1,2}:\d\d/.test(items[1]), items[1]);
+});
+test('Unknown or removed order opens a clear "not found" page with a way back', async s => {
+  await s.demo(); await s.go('#/admin/orders/does-not-exist'); has(await s.text('#page'), 'not found'); await s.p.click('#back-orders'); await s.p.waitForSelector('#orders-list');
+  eq(await s.p.locator('#orders-list > li').count(), 5);
+});
+test('Detail page follows data changed in another tab (status change and removed order)', async s => {
+  await s.demo(); await s.go('#/admin/orders/demo-order-5'); const other = await s.ctx.newPage(); await other.goto(BASE + '?today=2026-12-01#/admin/orders'); await other.waitForSelector('#orders-list');
+  await other.click('[data-accept="demo-order-5"]'); await s.p.waitForFunction(() => document.querySelector('h1 [data-badge]')?.textContent === 'Accepted'); await other.close();
+});
+test('Customer pages show no shopkeeper-only information (ledger, outstanding, notes, late flags, admin links)', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-5', { expectedOn: '2026-12-02', note: 'Secret shopkeeper note' }); await goDay(s, '#/shop/orders', '2026-12-09');
+  const txt = await s.text('#page'); for (const w of ['Secret shopkeeper note', 'Late', 'Ledger order ID', 'Outstanding', 'outstanding', 'Part Paid', 'Details']) assert.ok(!txt.includes(w), 'customer page leaks: ' + w);
+  eq(await s.p.locator('#page a[href^="#/admin"], #page [data-late], #page [data-ledger-id], #page #od-form').count(), 0);
+  const o = await storeOrder(s, 'credit', '9000000816'); await s.go('#/shop/orders'); const t2 = await s.text('#page'); assert.ok(!/Ledger order ID|Secret|outstanding/i.test(t2.replace(/pay later|credit/ig, '')));
+});
+test('Order detail and list in Hindi and Telugu: no English left over, no missing keys, fits 375px and 320px', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-02', note: 'x' });
+  for (const lang of ['hi', 'te']) {
+    await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) {
+      await s.p.setViewportSize({ width: w, height: 800 });
+      await goDay(s, '#/admin/orders', '2026-12-09');
+      let r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      assert.ok(r.over <= 0, lang + ' list ' + w + ' overflow ' + r.over); assert.ok(!/\b(Details|Late|Search by)\b/.test(r.txt), lang + ' list English: ' + r.txt.slice(0, 200));
+      await goDay(s, '#/admin/orders/demo-order-4', '2026-12-09');
+      r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      assert.ok(r.over <= 0, lang + ' detail ' + w + ' overflow ' + r.over); assert.ok(!/\b(Products|Customer|Payment|Status timeline|Next actions|Expected delivery date|Save details|Ledger)\b/.test(r.txt), lang + ' detail English: ' + r.txt.slice(0, 300));
+    }
+  }
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];

@@ -210,8 +210,8 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 .tile { border:1px solid var(--line); border-radius:12px; padding:8px; display:flex; flex-direction:column; min-width:0; background:var(--soft); }
 .tile span { font-size:.78rem; line-height:1.25; }
 .tile strong { font-size:1.05rem; overflow-wrap:anywhere; }
-.order .figs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; margin:8px 0; }
-.order .figs div { display:flex; justify-content:space-between; gap:6px; }
+.order .figs, [data-ledger-block] .figs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; margin:8px 0; }
+.order .figs div, [data-ledger-block] .figs div { display:flex; justify-content:space-between; gap:6px; }
 .order .history { border-top:1px dashed var(--line); padding-top:6px; }
 .hist { display:flex; justify-content:space-between; gap:10px; font-size:.88rem; padding:3px 0; }
 .hist span:first-child { min-width:0; overflow-wrap:anywhere; }
@@ -220,3 +220,13 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 .badge.st-partReturned { background:transparent; border:1px solid var(--edge); color:var(--ink); }
 .badge.st-returned { background:transparent; border:1px dashed var(--accent); color:var(--accent); }
 .order .entry .badge { align-self:flex-start; white-space:nowrap; }
+
+/* Module 3 stage 3: order list and detail */
+.badges { display:inline-flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+.badge.late { background:transparent; border:1px solid var(--due); color:var(--due); }
+.badge.accepted { background:var(--soft); color:var(--accent); }
+.timeline { list-style:none; margin:0; padding:0 0 0 14px; border-left:2px solid var(--edge); }
+.timeline li { display:flex; flex-direction:column; gap:1px; padding:4px 0 8px 10px; position:relative; }
+.timeline li::before { content:''; position:absolute; left:-20px; top:10px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
+#order-search { width:100%; max-width:480px; margin:6px 0; }
+#od-note { width:100%; }
