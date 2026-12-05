@@ -32,6 +32,15 @@ const orderExtras = o => {
   /* Part payment taken when a shopkeeper creates the order: recorded in the ledger on delivery. */
   if (Number.isInteger(o.paidNow) && o.paidNow > 0 && (o.paidVia === 'cash' || o.paidVia === 'upi') && Array.isArray(o.items) &&
     o.paidNow < o.items.reduce((t, i) => t + (Number(i.paise) * Number(i.qty) || 0), 0)) { out.paidNow = o.paidNow; out.paidVia = o.paidVia; }
+  if (Array.isArray(o.returns)) {
+    const pos = v => Number.isInteger(v) && v > 0;
+    const list = o.returns.filter(r => isObject(r) && typeof r.id === 'string' && r.id && typeof r.on === 'string' && validDate(r.on) && pos(r.paise) && Array.isArray(r.items) && r.items.length &&
+      r.items.every(i => isObject(i) && typeof i.pid === 'string' && typeof i.name === 'string' && pos(i.qty) && pos(i.paise))).slice(0, 50)
+      .map(r => ({ id: r.id, on: r.on, at: typeof r.at === 'string' && /^\d\d:\d\d$/.test(r.at) ? r.at : '', paise: r.paise, restock: !!r.restock,
+        refunded: Number.isInteger(r.refunded) && r.refunded > 0 ? r.refunded : 0, note: typeof r.note === 'string' ? r.note.trim().slice(0, 200) : '',
+        items: r.items.map(i => ({ pid: i.pid, name: i.name, unit: typeof i.unit === 'string' ? i.unit : '', qty: i.qty, paise: i.paise, back: !!i.back })) }));
+    if (list.length) out.returns = list;
+  }
   if (Array.isArray(o.history)) {
     const list = o.history.filter(h => isObject(h) && HISTORY_STATUSES.includes(h.status)).slice(0, 20)
       .map(h => ({ status: h.status, on: typeof h.on === 'string' && validDate(h.on) ? h.on : '', at: typeof h.at === 'string' && /^\d\d:\d\d$/.test(h.at) ? h.at : '' }));
@@ -62,7 +71,7 @@ H.normaliseStore = data => {
     });
     if (o.total !== total) bad();
     const base = { ...o, address: String(o.address || ''), paid: !!o.paid, posted: !!o.posted };
-    ['expectedOn', 'note', 'createdBy', 'history', 'paidNow', 'paidVia'].forEach(k => { delete base[k]; });
+    ['expectedOn', 'note', 'createdBy', 'history', 'paidNow', 'paidVia', 'returns'].forEach(k => { delete base[k]; });
     return { ...base, ...orderExtras(o) };
   });
   const phone = data.settings && H.validPhone(data.settings.phone) ? data.settings.phone : '';
@@ -383,6 +392,88 @@ H.createAndDeliver = input => {
   return H.order(order.id);
 };
 
+/* ---------- returns of delivered orders (Stage 5A) ---------- */
+/* How much of one product on an order has already come back, and the order's overall return state. */
+H.returnedQty = (order, pid) => (order.returns || []).reduce((n, r) => n + r.items.filter(i => i.pid === pid).reduce((m, i) => m + i.qty, 0), 0);
+H.returnedValue = order => (order.returns || []).reduce((n, r) => n + r.paise, 0);
+H.returnState = order => {
+  if (!(order.returns || []).length) return 'none';
+  return order.items.every(i => H.returnedQty(order, i.pid) >= i.qty) ? 'full' : 'partial';
+};
+/* input: { items: [{pid, qty}], date (default today), restock (default true), note,
+            refund: { paise, method: 'cash'|'upi', confirmPrevious } }.
+   The value of each returned item is quantity x the price on the ORIGINAL order line.
+   The ledger is saved first; if the order and its stock cannot then be saved, the ledger is put back, so nothing is half done. */
+H.returnItems = (orderId, input) => {
+  H.ledger.reload(); H.shopBox.reload();
+  const token = input.token || newId('ret');
+  if (usedTokens.has('ret:' + token)) fail('eDupReturn');
+  const order = H.order(orderId);
+  if (!order) fail('eGone');
+  if (order.status !== 'delivered') fail('eOrderState');
+  const link = H.creditEntry(orderId);
+  if (!link) fail('eRetNoLink');
+  const key = link.entry.order, date = input.date ? String(input.date).trim() : today();
+  /* what is being returned */
+  const want = new Map();
+  (Array.isArray(input.items) ? input.items : []).forEach(i => {
+    if (!i || typeof i.pid !== 'string' || !Number.isInteger(i.qty) || i.qty < 0) fail('eRetItem');
+    if (i.qty) want.set(i.pid, (want.get(i.pid) || 0) + i.qty);
+  });
+  if (!want.size) fail('eRetEmpty');
+  const lines = [...want].map(([pid, qty]) => {
+    const line = order.items.find(x => x.pid === pid);
+    if (!line) fail('eRetItem');
+    const left = line.qty - H.returnedQty(order, pid);
+    if (qty > left) throw new AppError('eRetQty', { name: H.productName(H.product(pid) || line), n: left });
+    return { line, qty, paise: line.paise * qty };
+  });
+  const value = lines.reduce((t, l) => t + l.paise, 0);
+  /* date: from the day it was delivered to today */
+  if (!validDate(date) || date > today()) fail('eRetDate');
+  /* money */
+  const db = H.ledger.copy(), c = db.customers.find(x => x.phone === link.customer.phone);
+  const before0 = H.model.summary(c).byId.get(key);
+  if (!before0 || before0.ordered <= 0) fail('eRetNoLink');
+  if (date < before0.date) fail('eRetDate');
+  if (before0.ordered - before0.returned <= 0 || value > before0.ordered - before0.returned) throw new AppError('eRetLedger', { max: H.money(Math.max(0, before0.ordered - before0.returned)) });
+  const tag = { retOf: orderId, retId: token };
+  H.model.addReturn(db, c, { order: key, paise: value, date, note: H.t('retNote', { no: order.no }), id: 'r-' + token, extra: tag });
+  const moved = Math.max(0, before0.paid - (before0.ordered - before0.returned - value));  /* paid money that becomes advance */
+  let refunded = 0;
+  const rf = input.refund;
+  if (rf && rf.paise > 0) {
+    if (!Number.isInteger(rf.paise)) fail('eRefBad');
+    if (rf.method !== 'cash' && rf.method !== 'upi') fail('eRefMethod');
+    const avail = H.model.summary(c).available;
+    if (rf.paise > avail) throw new AppError('eRefundMax', { max: H.money(avail) });
+    if (rf.paise > moved && !rf.confirmPrevious) throw new AppError('eRefConfirm', { used: H.money(rf.paise - moved), moved: H.money(moved) });
+    H.model.addRefund(db, c, { paise: rf.paise, date, method: rf.method, note: H.t('retRefundNote', { no: order.no }), id: 'f-' + token, extra: tag });
+    refunded = rf.paise;
+  }
+  /* save: ledger first, then the order and its stock */
+  const before = H.ledger.raw;
+  fail(H.ledger.commit(db));
+  try {
+    const next = H.shopBox.copy(), o = next.orders.find(x => x.id === orderId);
+    if (!o) fail('eGone');
+    const restock = input.restock !== false;
+    const items = lines.map(l => {
+      const p = next.products.find(x => x.id === l.line.pid);
+      const back = restock && !!p;
+      if (back) p.stock = Math.min(MAX_STOCK, p.stock + l.qty);
+      return { pid: l.line.pid, name: l.line.name, unit: l.line.unit || '', qty: l.qty, paise: l.line.paise, back };
+    });
+    o.returns = [...(o.returns || []), { id: token, on: date, at: H.nowTime(), paise: value, restock, refunded, note: String(input.note || '').trim().slice(0, 200), items }];
+    fail(H.shopBox.commit(next));
+  } catch (e) {
+    H.ledger.restore(before);
+    throw e;
+  }
+  usedTokens.add('ret:' + token);
+  return H.order(orderId);
+};
+
 H.delivered = () => store().orders.filter(o => o.status === 'delivered');
 H.sum = list => list.reduce((s, o) => s + o.total, 0);
 
@@ -449,7 +540,7 @@ H.demoLedger = () => {
     person('Venkatesh Rao', '9000000105', [['credit', 2900, 50, 'Rice bags']]),
     person('Anita Joseph', '9000000106', [['credit', 540, 15, 'Milk and bread'], ['payment', 540, 1, 'Cash']])
   ];
-  return { shop: 'Sri Ganesh Kirana (Demo)', upi: 'demo@upi', seq, customers };
+  return { shop: 'Balaji Kirana Store (Demo)', upi: 'demo@upi', seq, customers };
 };
 H.demoStore = () => {
   const now = today(), products = demoProducts();

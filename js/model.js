@@ -180,14 +180,14 @@ M.useAdvance = (db, c, { order, to, paise, date, note, id }) => {
 };
 
 /* Goods brought back. Any money already paid for them moves to the advance. */
-M.addReturn = (db, c, { order, paise, date, note, id }) => {
+M.addReturn = (db, c, { order, paise, date, note, id, extra: tag }) => {
   const s = M.summary(c);
   const o = needOrder(s, order);
   notBefore(o, date);
   if (o.ordered - o.returned <= 0) fail('eReturnNone');
   if (paise > o.ordered - o.returned) fail('eReturnMax', { max: H.money(o.ordered - o.returned) });
   const link = o.paid > o.net - paise ? newLink(db) : undefined;
-  add(db, c, { type: 'payment', kind: 'return', order, paise, date, note, link }, id);
+  add(db, c, { ...tag, type: 'payment', kind: 'return', order, paise, date, note, link }, id);
   const excess = o.paid - (o.net - paise);
   if (excess > 0) {
     add(db, c, { type: 'credit', kind: 'adjustment', order, paise: excess, date, note: H.t('retMovedNote'), link });
@@ -197,7 +197,7 @@ M.addReturn = (db, c, { order, paise, date, note, id }) => {
 };
 
 /* Cash handed back. Never more than the advance the customer has. */
-M.addRefund = (db, c, { paise, date, method, note, id }) => {
+M.addRefund = (db, c, { paise, date, method, note, id, extra: tag }) => {
   methodOk(method);
   const s = M.summary(c);
   if (s.available <= 0) fail('eRefundNone');
@@ -206,7 +206,7 @@ M.addRefund = (db, c, { paise, date, method, note, id }) => {
   let left = paise;
   const take = (pocket, have, wanted) => {
     const a = Math.min(left, have);
-    if (a > 0) { add(db, c, { type: 'credit', kind: 'refund', pocket: pocket === 'advance' ? 'advance' : undefined, paise: a, date, method, note, link }, wanted); left -= a; }
+    if (a > 0) { add(db, c, { ...tag, type: 'credit', kind: 'refund', pocket: pocket === 'advance' ? 'advance' : undefined, paise: a, date, method, note, link }, wanted); left -= a; }
   };
   take('advance', s.fromAdvance, id);
   take('earlier', s.fromEarlier, left === paise ? id : undefined);
@@ -285,6 +285,10 @@ M.parseCsv = (text, current) => {
   const withRow = (n, e) => (e instanceof AppError ? new AppError(e.key, { ...e.vars, n }) : e);
   const rowError = (n, key, vars) => new AppError('iCsvRowWhy', { n, why: H.t(key, vars) });
 
+  /* Rows that belong to one action share a Link ID (for example a return and the paid money it moves to advance).
+     Midway through such a group the money can briefly not add up, so the check waits for the group's last row. */
+  const lastOfLink = new Map();
+  table.forEach(r => { const l = r.get('Link ID'); if (l) lastOfLink.set(l.slice(0, 40), r.line); });
   table.forEach(r => {
     const n = r.line, name = r.get('Customer name'), phone = H.normalisePhone(r.get('Phone'));
     if (!name) throw new AppError('iCsvName', { n });
@@ -347,14 +351,14 @@ M.parseCsv = (text, current) => {
     c.entries.push(entry);
 
     /* The row must make sense, and any balances written on it must match the numbers worked out here. */
-    const problem = M.check(c);
-    if (problem) throw rowError(n, problem.key, problem.vars);
+    const problem = M.check(c), link = r.get('Link ID').slice(0, 40), midGroup = link && lastOfLink.get(link) > n;
+    if (problem && !midGroup) throw rowError(n, problem.key, problem.vars);
     const s = M.summary(c), o = order ? s.byId.get(order) : null;
     const same = (col, value) => { const cell = r.get(col); if (cell === '') return true; const p = H.toPaise(H.cleanMoney(cell)); return p !== null && p === value; };
     const statusCell = r.get('Payment status').toLowerCase();
-    if (!same('Customer Outstanding', s.dues) || !same('Customer Advance', s.advance) || (o && !same('Order Outstanding', o.outstanding)) ||
+    if (!midGroup && (!same('Customer Outstanding', s.dues) || !same('Customer Advance', s.advance) || (o && !same('Order Outstanding', o.outstanding)) ||
         (o && statusCell && statusCell !== STATUS_NAMES[o.status].toLowerCase()) || (kind === 'order' && !same('Ordered amount', paise)) ||
-        (kind === 'payment' && !same('Amount paid', paise))) throw new AppError('iCsvRunning', { n, name });
+        (kind === 'payment' && !same('Amount paid', paise)))) throw new AppError('iCsvRunning', { n, name });
   });
   const problem = M.checkOrderIds(db);
   if (problem) throw new AppError('iCsvRowWhy', { n: 1, why: H.t(problem.key, problem.vars) });

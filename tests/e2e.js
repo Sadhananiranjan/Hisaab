@@ -181,7 +181,7 @@ test('Every reminder link has the right phone, name, amount and UPI amount', asy
     const due = c.entries.reduce((n, e) => n + (e.type === 'credit' ? e.paise : -e.paise), 0);
     const href = await s.p.getAttribute(`[data-remind="${c.phone}"]`, 'href'), m = waMessage(href);
     assert.ok(href.startsWith(`https://wa.me/91${c.phone}?text=`)); has(m, c.name); has(m, '₹' + (due / 100).toLocaleString('en-IN'));
-    if (due > 0) has(m, `upi://pay?pa=demo@upi&pn=Sri%20Ganesh%20Kirana%20(Demo)&am=${(due / 100).toFixed(2)}&cu=INR`);
+    if (due > 0) has(m, `upi://pay?pa=demo@upi&pn=Balaji%20Kirana%20Store%20(Demo)&am=${(due / 100).toFixed(2)}&cu=INR`);
     else assert.ok(!m.includes('upi://'));
   }
 });
@@ -1666,6 +1666,160 @@ test('Create order screen in Hindi and Telugu: translated, no English left, fits
       await s.p.click('[data-np-inc="demo-atta"]'); await s.p.fill('#nc-received', '50'); await s.p.selectOption('#nc-via', 'upi'); await s.p.selectOption('#nc-mode', 'delivery');
       const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
       assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(Customer name|Products|Create order|Received now|Order total|Search|New order|Phone number|Payment)\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } }
+});
+group('Stage 5A: returns, stock restoration and refunds (logic only)');
+const retApi = (s, id, input) => s.p.evaluate(([i, x]) => { try { return { ok: true, order: window.H.returnItems(i, x) }; } catch (e) { return { err: e.key, vars: e.vars }; } }, [id, input]);
+const PA = 'demo-atta';
+const secondProd = async s => (await s.store()).products.find(p => p.id !== PA && p.stock >= 10 && p.paise > 0);
+/* A delivered, ledger-linked order of: 3 x atta and 2 x another product. */
+const soldOrder = async (s, phone, over = {}) => {
+  const p2 = await secondProd(s); const r = await shopApi(s, 'createAndDeliver', { ...mk({ phone, pay: 'credit', items: [{ pid: PA, qty: 3 }, { pid: p2.id, qty: 2 }] }), ...over });
+  assert.ok(r.ok, JSON.stringify(r)); return { order: r.order, p2, atta: await prod(s, PA), key: String(r.order.no), phone };
+};
+const pk = (s, phone, key) => pocketOf(s, phone, key);
+const rawBoth = async s => ({ store: await s.raw(), ledger: await s.p.evaluate(() => localStorage.getItem('hisaab.v1')) });
+const stocks = async s => (await s.store()).products.map(p => p.id + ':' + p.stock).join();
+test('Full return of an unpaid credit order: all stock back once, order fully returned, nothing owed, history kept', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000A01'.replace('A', '7')); const stock0 = await stocks(s); const hist = o.order.history;
+  const r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 3 }, { pid: o.p2.id, qty: 2 }], token: 't-full' }); assert.ok(r.ok, JSON.stringify(r));
+  const x = (await s.store()).orders.find(q => q.id === o.order.id); eq(x.status, 'delivered'); assert.deepStrictEqual(x.history, hist); eq(x.returns.length, 1); eq(x.returns[0].paise, o.order.total); eq(x.returns[0].restock, true); eq(x.returns[0].items.length, 2);
+  eq(await s.p.evaluate(id => window.H.returnState(window.H.order(id)), x.id), 'full');
+  const k = await pk(s, o.phone, o.key); eq(k.st, 'returned'); eq(k.out, 0); eq(k.adv, 0); eq(k.ordered, o.order.total);
+  const c = await custOf(s, o.phone); eq(c.entries.length, 2); eq(c.entries[1].kind, 'return'); eq(c.entries[1].paise, o.order.total); eq(c.entries[1].retOf, x.id); eq(c.entries[1].retId, 't-full');
+  const st = (await s.store()).products; eq(st.find(p => p.id === PA).stock, o.atta.stock + 3); eq(st.find(p => p.id === o.p2.id).stock, o.p2.stock); assert.notStrictEqual(await stocks(s), stock0);
+  eq(await s.p.evaluate(p => window.H.balanceOf(window.H.ledger.data.customers.find(c => c.phone === p)), o.phone), 0);
+});
+test('Partial returns: value is quantity x the original line price; repeated partial returns add up; over-returning is refused', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000702'); const a0 = (await prod(s, PA)).stock;
+  /* the catalogue price changes AFTER the sale: the return must still use the price on the order */
+  await s.p.evaluate(() => { const p = window.H.product('demo-atta'); window.H.saveProduct(p.id, { name: p.name, unit: p.unit, price: '999', stock: String(p.stock), low: String(p.low), category: p.category }); });
+  let r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] }); assert.ok(r.ok); let k = await pk(s, o.phone, o.key); eq(k.st, 'partReturned'); eq(k.out, o.order.total - o.atta.paise); eq(await stockOf(s, PA), a0 + 1);
+  r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }] }); assert.ok(r.ok); eq(await stockOf(s, PA), a0 + 3); k = await pk(s, o.phone, o.key); eq(k.out, o.order.total - o.atta.paise * 3); eq(k.st, 'partReturned');
+  r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] }); eq(r.err, 'eRetQty'); eq(r.vars.n, 0); eq(await stockOf(s, PA), a0 + 3);
+  r = await retApi(s, o.order.id, { items: [{ pid: o.p2.id, qty: 3 }] }); eq(r.err, 'eRetQty'); eq(r.vars.n, 2);
+  r = await retApi(s, o.order.id, { items: [{ pid: o.p2.id, qty: 2 }] }); assert.ok(r.ok); k = await pk(s, o.phone, o.key); eq(k.st, 'returned'); eq(k.out, 0);
+  const x = (await s.store()).orders.find(q => q.id === o.order.id); eq(x.returns.length, 3); eq(await s.p.evaluate(id => window.H.returnedValue(window.H.order(id)), x.id), o.order.total); eq(x.returns[0].items[0].paise, o.atta.paise);
+});
+test('Fully paid order: the returned value moves to the customer advance; no refund unless asked', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000703', { pay: 'cash', received: '', via: '' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id);
+  eq((await pk(s, o.phone, o.key)).out, 0); const r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] }); assert.ok(r.ok); const k = await pk(s, o.phone, o.key);
+  eq(k.out, 0); eq(k.adv, o.atta.paise); eq(k.dues, 0); eq(k.st, 'partReturned'); const c = await custOf(s, o.phone); eq(c.entries.filter(e => e.kind === 'refund').length, 0);
+  eq(await s.p.evaluate(p => window.H.balanceOf(window.H.ledger.data.customers.find(c => c.phone === p)), o.phone), -o.atta.paise);
+});
+test('Partly paid order: outstanding shrinks first; only paid money beyond what is left becomes advance', async s => {
+  await s.demo(); const p2 = await secondProd(s), a = await prod(s, PA); const T = a.paise * 3 + p2.paise * 2;
+  const o1 = await soldOrder(s, '9000000704', { received: '10', via: 'cash' });        /* paid ₹10: return of one atta is smaller than what is unpaid */
+  await retApi(s, o1.order.id, { items: [{ pid: PA, qty: 1 }] }); let k = await pk(s, o1.phone, o1.key); eq(k.paid, 1000); eq(k.out, T - a.paise - 1000); eq(k.adv, 0);
+  const paid2 = T - a.paise + 5000; const o2 = await soldOrder(s, '9000000705', { received: String(paid2 / 100), via: 'cash' });     /* paid more than is left after the return */
+  const cust = await custOf(s, '9000000705'); eq(cust.entries[1].paise, Math.min(paid2, T));
+  await retApi(s, o2.order.id, { items: [{ pid: PA, qty: 1 }] }); k = await pk(s, '9000000705', o2.key); eq(k.out, Math.max(0, T - a.paise - Math.min(paid2, T))); eq(k.adv, Math.max(0, Math.min(paid2, T) - (T - a.paise)));
+});
+test('Refund inside the return: defaults to the amount moved into advance and clears it; every refund stays in the history', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000706', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id);
+  const r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }], refund: { paise: o.atta.paise * 2, method: 'cash' }, token: 'rf-1' }); assert.ok(r.ok, JSON.stringify(r));
+  const k = await pk(s, o.phone, o.key); eq(k.adv, 0); const c = await custOf(s, o.phone); const rf = c.entries.filter(e => e.kind === 'refund'); eq(rf.length >= 1, true); eq(rf.reduce((n, e) => n + e.paise, 0), o.atta.paise * 2); eq(rf[0].method, 'cash'); eq(rf[0].retId, 'rf-1');
+  eq((await s.store()).orders.find(q => q.id === o.order.id).returns[0].refunded, o.atta.paise * 2);
+  eq(await s.p.evaluate(p => window.H.balanceOf(window.H.ledger.data.customers.find(c => c.phone === p)), o.phone), 0);
+});
+test('Refund larger than this return uses the customer\'s earlier advance only after explicit confirmation, and never beyond the advance', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000707', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id);
+  /* the customer also holds ₹100 of earlier advance */
+  await s.p.evaluate(p => { const db = window.H.ledger.copy(), c = db.customers.find(x => x.phone === p); window.H.model.addPayment(db, c, { to: 'advance', paise: 10000, date: window.H.today(), method: 'cash', note: 'adv' }); window.H.ledger.commit(db); }, o.phone);
+  const adv0 = (await pk(s, o.phone, o.key)).adv; eq(adv0, 10000); const raw = await rawBoth(s), moved = o.atta.paise;
+  let r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: moved + 3000, method: 'upi' } }); eq(r.err, 'eRefConfirm'); has(await s.p.evaluate(v => window.H.errorText(new window.H.AppError('eRefConfirm', v)), r.vars), '₹30'); assert.deepStrictEqual(await rawBoth(s), raw);
+  r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: moved + 10000 + 1, method: 'upi', confirmPrevious: true } }); eq(r.err, 'eRefundMax'); assert.deepStrictEqual(await rawBoth(s), raw);
+  r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: moved + 3000, method: 'upi', confirmPrevious: true } }); assert.ok(r.ok, JSON.stringify(r));
+  eq((await pk(s, o.phone, o.key)).adv, 10000 - 3000); eq((await stockOf(s, PA)) > 0, true);
+  r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: 100, method: 'card', confirmPrevious: true } }); eq(r.err, 'eRefMethod');
+});
+test('Refund on an unpaid order has no advance to come from: refused, nothing saved', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000708'); const raw = await rawBoth(s);
+  const r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: 100, method: 'cash', confirmPrevious: true } }); eq(r.err, 'eRefundMax'); assert.deepStrictEqual(await rawBoth(s), raw);
+});
+test('"Put back in stock" off keeps stock unchanged but the return and the ledger are still recorded; a deleted product is skipped safely', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000709'); const a = (await prod(s, PA)).stock, b = (await prod(s, o.p2.id)).stock;
+  let r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }], restock: false }); assert.ok(r.ok); eq(await stockOf(s, PA), a); let x = (await s.store()).orders.find(q => q.id === o.order.id); eq(x.returns[0].restock, false); eq(x.returns[0].items[0].back, false); eq((await pk(s, o.phone, o.key)).out, o.order.total - o.atta.paise * 2);
+  await s.p.evaluate(id => window.H.deleteProduct(id), o.p2.id); r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }, { pid: o.p2.id, qty: 2 }] }); assert.ok(r.ok, JSON.stringify(r));
+  x = (await s.store()).orders.find(q => q.id === o.order.id); const last = x.returns.at(-1); eq(last.items.find(i => i.pid === o.p2.id).back, false); eq(last.items.find(i => i.pid === PA).back, true); eq(await stockOf(s, PA), a + 1); eq((await pk(s, o.phone, o.key)).st, 'returned');
+});
+test('Return date: defaults to today; must be between the delivery date and today', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000710'); const raw = await rawBoth(s);
+  for (const d of ['2026-11-30', '2026-12-02', '2026-13-01', 'yesterday']) eq((await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], date: d })).err, 'eRetDate', d);
+  assert.deepStrictEqual(await rawBoth(s), raw);
+  await goDay(s, '#/admin', '2026-12-05'); assert.ok((await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], date: '2026-12-03' })).ok); assert.ok((await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] })).ok);
+  eq((await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], date: '2026-12-06' })).err, 'eRetDate'); const x = (await s.store()).orders.find(q => q.id === o.order.id); eq(x.returns[0].on, '2026-12-03'); eq(x.returns[1].on, '2026-12-05');
+  const c = await custOf(s, o.phone); eq(c.entries.find(e => e.retId && e.date === '2026-12-03').kind, 'return');
+});
+test('Orders that cannot be returned here: not delivered, cancelled, unknown, or with no ledger link (old orders)', async s => {
+  await s.demo(); const input = { items: [{ pid: PA, qty: 1 }] };
+  const c = await shopApi(s, 'createShopOrder', mk({ phone: '9000000711' })); await s.p.evaluate(id => window.H.cancelOrder(id), c.order.id); const raw = await rawBoth(s);
+  eq((await retApi(s, 'demo-order-5', input)).err, 'eOrderState'); eq((await retApi(s, 'demo-order-4', input)).err, 'eOrderState'); eq((await retApi(s, 'nope', input)).err, 'eGone'); eq((await retApi(s, c.order.id, input)).err, 'eOrderState');
+  const old = (await s.store()).orders.find(q => q.status === 'delivered'); const first = old.items[0]; const e = await retApi(s, old.id, { items: [{ pid: first.pid, qty: 1 }] }); eq(e.err, 'eRetNoLink'); has(await s.p.evaluate(() => window.H.errorText(new window.H.AppError('eRetNoLink'))), 'not linked to the customer ledger');
+  assert.deepStrictEqual(await rawBoth(s), raw);
+  const o = await soldOrder(s, '9000000712'); await s.p.evaluate(p => { const d = window.H.ledger.copy(); d.customers.find(x => x.phone === p).entries.forEach(e => { delete e.orderId; }); window.H.ledger.commit(d); }, o.phone);
+  eq((await retApi(s, o.order.id, input)).err, 'eRetNoLink'); eq(await stockOf(s, PA), (await prod(s, PA)).stock);
+});
+test('Bad item lists are refused and nothing is saved', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000713'); const raw = await rawBoth(s);
+  for (const [items, code] of [[[], 'eRetEmpty'], [[{ pid: PA, qty: 0 }], 'eRetEmpty'], [undefined, 'eRetEmpty'], [[{ pid: 'nope', qty: 1 }], 'eRetItem'], [[{ pid: PA, qty: -1 }], 'eRetItem'], [[{ pid: PA, qty: 1.5 }], 'eRetItem'], [[{ pid: PA, qty: '1' }], 'eRetItem'], [[null], 'eRetItem'], [[{ pid: PA, qty: 4 }], 'eRetQty'], [[{ pid: PA, qty: 2 }, { pid: PA, qty: 2 }], 'eRetQty']])
+    eq((await retApi(s, o.order.id, { items })).err, code, JSON.stringify(items));
+  assert.deepStrictEqual(await rawBoth(s), raw);
+});
+test('Duplicate returns: the same return sent twice (same session, or after a reload) is recorded and restocked ONCE', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000714', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id); const a0 = (await prod(s, PA)).stock;
+  const input = { items: [{ pid: PA, qty: 1 }], refund: { paise: o.atta.paise, method: 'cash' }, token: 'dup-1' };
+  assert.ok((await retApi(s, o.order.id, input)).ok); eq((await retApi(s, o.order.id, input)).err, 'eDupReturn'); eq(await stockOf(s, PA), a0 + 1);
+  await s.p.reload(); await s.p.waitForSelector('#nav a'); eq((await retApi(s, o.order.id, input)).err, 'eDupSubmit'); eq(await stockOf(s, PA), a0 + 1);
+  const c = await custOf(s, o.phone); eq(c.entries.filter(e => e.kind === 'return').length, 1); eq(c.entries.filter(e => e.kind === 'refund').length, 1); eq((await s.store()).orders.find(q => q.id === o.order.id).returns.length, 1);
+  await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }] }); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }] }); eq(await stockOf(s, PA), a0 + 3);   /* two different returns of the same goods: the second is refused by the quantity limit */
+});
+test('An amount-only return already recorded in the ledger limits item returns; nothing is corrupted', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000715'); const left = o.atta.paise;                      /* leave only one atta worth returnable */
+  await s.p.evaluate(([p, key, amt]) => { const db = window.H.ledger.copy(), c = db.customers.find(x => x.phone === p); window.H.model.addReturn(db, c, { order: key, paise: amt, date: window.H.today(), note: 'amount only' }); window.H.ledger.commit(db); }, [o.phone, o.key, o.order.total - left]);
+  const raw = await rawBoth(s); const r = await retApi(s, o.order.id, { items: [{ pid: PA, qty: 3 }, { pid: o.p2.id, qty: 2 }] }); eq(r.err, 'eRetLedger'); assert.deepStrictEqual(await rawBoth(s), raw);
+  has(await s.p.evaluate(v => window.H.errorText(new window.H.AppError('eRetLedger', v)), r.vars), 'amount');
+  assert.ok((await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] })).ok); eq((await pk(s, o.phone, o.key)).out, o.order.total - (o.order.total - left) - left);
+  eq(await s.p.evaluate(() => window.H.model.check(window.H.ledger.data.customers.find(c => c.phone === '9000000715'))), null);
+});
+test('Failed saves leave nothing half done: ledger fails, order/stock save fails (with and without a refund)', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000716', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id); const raw = await rawBoth(s), stock = await stocks(s);
+  const input = { items: [{ pid: PA, qty: 2 }], refund: { paise: o.atta.paise * 2, method: 'cash' }, token: 'fs-1' };
+  const failOn = async key => { await s.p.evaluate(k => { window.realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (kk, v) { if (kk === k) throw new Error('quota'); return window.realSet.call(this, kk, v); }; }, key);
+    const r = await retApi(s, o.order.id, input); await s.p.evaluate(() => { Storage.prototype.setItem = window.realSet; }); return r; };
+  eq((await failOn('hisaab.v1')).err, 'eFull'); assert.deepStrictEqual(await rawBoth(s), raw); eq(await stocks(s), stock);
+  eq((await failOn('hisaab.store.v1')).err, 'eFull'); assert.deepStrictEqual(await rawBoth(s), raw); eq(await stocks(s), stock);       /* the ledger was saved, then put back */
+  const r = await retApi(s, o.order.id, input); assert.ok(r.ok, JSON.stringify(r)); eq((await pk(s, o.phone, o.key)).adv, 0); eq(await stockOf(s, PA), (await prod(s, PA)).stock);
+  eq((await custOf(s, o.phone)).entries.filter(e => e.kind === 'return').length, 1); eq((await s.store()).orders.find(q => q.id === o.order.id).returns.length, 1);
+});
+test('Module 2 still adds up after returns and refunds: dues - advance = balance, ledger check passes, CSV round trip keeps every entry', async s => {
+  await s.demo(); const a = await soldOrder(s, '9000000717', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), a.order.id); await retApi(s, a.order.id, { items: [{ pid: PA, qty: 2 }], refund: { paise: a.atta.paise, method: 'upi' } });
+  const b = await soldOrder(s, '9000000718'); await retApi(s, b.order.id, { items: [{ pid: PA, qty: 1 }] });
+  const ok = await s.p.evaluate(() => window.H.ledger.data.customers.every(c => { const m = window.H.model.summary(c); return window.H.model.check(c) === null && m.dues - m.advance === window.H.balanceOf(c); })); eq(ok, true);
+  const before = await s.ledger(), m0 = await sum(s, '9000000718'); await s.go('#/admin/ledger'); const csv = await s.download('#export-csv'); has(csv.body, 'Return'); has(csv.body, 'Refund');
+  await s.p.fill('#import-box', csv.body); await s.p.click('#import-go'); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'Imported'); const after = await s.ledger();
+  const strip = l => l.customers.map(c => [c.phone, c.entries.map(e => [e.type, e.paise, e.date, e.kind || e.type, e.order, e.pocket, e.method])]); assert.deepStrictEqual(strip(after), strip(before)); assert.deepStrictEqual(await sum(s, '9000000718'), m0);
+});
+test('CSV import of a paid order that was partly returned (found while testing 5A): now round-trips; tampered files are still refused', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000720', { pay: 'cash' }); await s.p.evaluate(id => window.H.setPaid(id, true), o.order.id); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }] });
+  const before = await s.ledger(); await s.go('#/admin/ledger'); const csv = await s.download('#export-csv'); const lines = csv.body.split('\r\n');
+  await s.p.fill('#import-box', csv.body); await s.p.click('#import-go'); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'Imported');
+  const strip = l => l.customers.map(c => [c.phone, c.entries.map(e => [e.type, e.paise, e.date, e.kind || e.type, e.order, e.pocket, e.method, e.link ? 'L' : ''])]); assert.deepStrictEqual(strip(await s.ledger()), strip(before));
+  const bad = async text => { const keep = await s.ledger(); await s.p.fill('#import-box', text); await s.p.click('#import-go'); const m = await s.text('#import-msg'); if (!/replace/.test(m)) { /* refused at once */ } else await s.p.click('#import-go'); const msg = await s.text('#import-msg'); assert.ok(!/Imported/.test(msg), 'tampered file was accepted: ' + msg); assert.deepStrictEqual(await s.ledger(), keep); return msg; };
+  const idx = lines.findIndex(l => l.includes('9000000720') && l.includes('Advance used')); assert.ok(idx > 0, 'advance row not found');
+  const cols = l => l.split(',').map(x => x.replace(/^\uFEFF?"|"$/g, '')); const tamper = (i, col, val) => { const out = lines.map((l, k) => { if (k !== i) return l; const c = cols(l); c[col] = val; return c.map(x => '"' + x + '"').join(','); }).join('\r\n'); assert.notStrictEqual(out, lines.join('\r\n'), 'tamper changed nothing: row ' + i + ' col ' + col + ' = ' + JSON.stringify(cols(lines[i]))); return out; };
+  const head = cols(lines[0]); const advCol = head.indexOf('Customer Advance'), amtCol = head.indexOf('Amount');
+  await bad(tamper(idx, advCol, '9999.00'));                       /* wrong running balance on the last row of the group */
+  const typeCol = head.indexOf('Row type'); const ret = lines.findIndex(l => l.includes('9000000720') && cols(l)[typeCol] === 'Return'); assert.ok(ret > 0, 'return row not found'); await bad(tamper(ret, amtCol, '99999.00'));   /* a return bigger than the order */
+});
+test('Existing behaviour untouched: customer orders, cancelling before delivery, old data without returns', async s => {
+  await s.demo(); const stock = await stockOf(s, PA); const o = await storeOrder(s, 'credit', '9000000719'); eq(o.returns, undefined); eq(await stockOf(s, PA), stock - 1);
+  await s.go('#/admin/orders'); await s.twice(`[data-cancel="${o.id}"]`); eq(await stockOf(s, PA), stock); for (const od of (await s.store()).orders.filter(q => q.id.startsWith('demo-'))) eq(od.returns, undefined);
+  await s.p.evaluate(([id]) => { const d = JSON.parse(localStorage.getItem('hisaab.store.v1')); const x = d.orders.find(q => q.id === id); x.returns = [{ id: 'bad', on: 'nope', paise: -5, items: [] }, 'junk']; localStorage.setItem('hisaab.store.v1', JSON.stringify(d)); }, [o.id]);
+  await s.p.reload(); await s.p.waitForSelector('#nav a'); eq(await s.p.evaluate(id => window.H.order(id).returns, o.id), undefined);
+});
+test('Demo shop is now Balaji Kirana Store (demo data only); the shop-name setting and customers are unchanged', async s => {
+  await s.demo(); eq((await s.ledger()).shop, 'Balaji Kirana Store (Demo)'); has(await s.text('header'), 'Balaji Kirana Store'); eq((await s.ledger()).customers.length, 6); eq(await s.p.evaluate(() => window.H.totalDue()), 1182000);
+  eq((await s.ledger()).customers.find(c => c.phone === '9000000101').name, 'Ravi Kumar');
 });
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {

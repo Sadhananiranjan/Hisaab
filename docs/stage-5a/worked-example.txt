@@ -1,0 +1,21 @@
+Catalogue: Whole Wheat Atta ₹265 each; Sona Masoori Rice ₹340 each
+Sold 3 x Whole Wheat Atta + 2 x Sona Masoori Rice = ₹1,475, paid in full by cash
+After sale
+   stock: Whole Wheat Atta 21, Sona Masoori Rice 16
+   customer dues ₹0, advance ₹0, balance ₹0; order 1006: ordered ₹1,475, returned ₹0, paid ₹1,475, outstanding ₹0, status paid
+Return 2 x Whole Wheat Atta (= ₹530), put back in stock, refund ₹530 in cash
+After the return and refund
+   stock: Whole Wheat Atta 23, Sona Masoori Rice 16
+   customer dues ₹0, advance ₹0, balance ₹0; order 1006: ordered ₹1,475, returned ₹530, paid ₹945, outstanding ₹0, status partReturned
+Try to return 2 more Whole Wheat Atta (only 1 left): Only 1 of Whole Wheat Atta can still be returned.
+Send the first return again (same token): This return was already recorded.
+Unchanged after both refusals
+   stock: Whole Wheat Atta 23, Sona Masoori Rice 16
+   customer dues ₹0, advance ₹0, balance ₹0; order 1006: ordered ₹1,475, returned ₹530, paid ₹945, outstanding ₹0, status partReturned
+Ledger entries:
+   order credit ₹1,475 order 1006  
+   payment payment ₹1,475 order 1006  cash
+   return payment ₹530 order 1006  
+   adjustment credit ₹530 order 1006  
+   adjustment payment ₹530  advance 
+   refund credit ₹530  advance cash
