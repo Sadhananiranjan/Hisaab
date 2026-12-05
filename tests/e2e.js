@@ -1381,6 +1381,56 @@ test('Order detail and list in Hindi and Telugu: no English left over, no missin
     }
   }
 });
+group('Module 3 stage 3 correction: customer-facing order timeline');
+const steps = s => s.p.$$eval('[data-customer-timeline] li', l => l.map(x => ({ k: x.dataset.step, done: x.classList.contains('done'), txt: x.textContent })));
+const LEAK = ['Outstanding', 'outstanding', 'Advance', 'advance', 'Refund', 'Reverse', 'Ledger', 'Net', 'Remind', 'Secret note', 'Open ledger', 'Mark paid', 'Cancel order', 'Save details'];
+test('Customer timeline: placed order shows Order placed done, accepted and delivered still waiting, plus expected date', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-5', { expectedOn: '2026-12-04', note: 'Secret note for me' }); await s.go('#/shop/order/demo-order-5');
+  const st = await steps(s); assert.deepStrictEqual(st.map(x => [x.k, x.done]), [['placed', true], ['accepted', false], ['delivered', false]]);
+  has(st[0].txt, 'Order placed'); has(st[0].txt, '1 Dec'); has(st[1].txt, 'Order accepted'); has(st[1].txt, 'Not yet'); has(st[2].txt, 'Order delivered');
+  has(await s.text('[data-customer-timeline] [data-expected]'), 'Expected delivery: 4 Dec 2026');
+});
+test('Customer timeline: accepted, then delivered (expected date disappears once delivered)', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-03', note: '' }); await s.go('#/shop/order/demo-order-4');
+  assert.deepStrictEqual((await steps(s)).map(x => x.done), [true, true, false]); has(await s.text('[data-customer-timeline]'), 'Expected delivery');
+  await s.go('#/admin/orders'); await s.p.click('[data-deliver="demo-order-4"]'); await s.go('#/shop/order/demo-order-4');
+  const st = await steps(s); assert.deepStrictEqual(st.map(x => x.done), [true, true, true]); has(st[2].txt, '1 Dec'); eq(await s.p.locator('[data-customer-timeline] [data-expected]').count(), 0);
+});
+test('Customer timeline: cancelled before and after acceptance; older delivered order without history', async s => {
+  await s.demo(); const a = await storeOrder(s, 'cash', '9000000821'); await s.go('#/admin/orders'); await s.twice(`[data-cancel="${a.id}"]`); await s.go('#/shop/order/' + a.id);
+  assert.deepStrictEqual((await steps(s)).map(x => x.k), ['placed', 'cancelled']); has(await s.text('[data-customer-timeline]'), 'Order cancelled');
+  const b = await storeOrder(s, 'cash', '9000000822'); await s.go('#/admin/orders'); await s.p.click(`[data-accept="${b.id}"]`); await s.twice(`[data-cancel="${b.id}"]`); await s.go('#/shop/order/' + b.id);
+  assert.deepStrictEqual((await steps(s)).map(x => [x.k, x.done]), [['placed', true], ['accepted', true], ['cancelled', true]]);
+  await s.go('#/shop/order/demo-order-1'); const st = await steps(s); assert.deepStrictEqual(st.map(x => x.done), [true, true, true]); has(st[2].txt, '26 Nov');
+});
+test('Customer timeline shows on the order-placed confirmation page and follows a status change made in another tab', async s => {
+  await s.demo(); await addToCart(s, 'demo-atta'); await checkoutWith(s, { pay: 'cash', name: 'Walk-in', phone: '9000000823' }); await s.p.waitForSelector('.success');
+  assert.deepStrictEqual((await steps(s)).map(x => x.done), [true, false, false]);
+  const other = await s.ctx.newPage(); await other.goto(BASE + '?today=2026-12-01#/admin/orders'); await other.waitForSelector('#orders-list'); await other.click('.order-grid > li:first-child [data-accept]'); await other.close();
+  await s.p.waitForFunction(() => document.querySelectorAll('[data-customer-timeline] li.done').length === 2);
+});
+test('Customer pages expose no financial or shopkeeper-only information, even for a delivered credit order with a ledger balance, advance and payments', async s => {
+  await s.demo(); const o = await storeOrder(s, 'credit', '9000000101', 'Ravi Kumar'); await setDetails(s, o.id, { expectedOn: '2026-12-03', note: 'Secret note: owes us a lot' });
+  await s.go('#/shop/order/' + o.id); let txt = await s.text('#page'); for (const w of LEAK) assert.ok(!txt.includes(w), 'open page leaks: ' + w);
+  await s.go('#/admin/orders'); await s.twice(`[data-deliver="${o.id}"]`); await s.go('#c/9000000101'); await s.entry('payment', '5000', '2026-12-01', '', 'advance');
+  for (const h of ['#/shop/order/' + o.id, '#/shop/orders', '#/shop/confirmed/' + o.id, '#/shop']) {
+    await s.go(h); txt = await s.text('#page'); for (const w of LEAK) assert.ok(!txt.includes(w), h + ' leaks: ' + w);
+    for (const n of ['₹670', '₹828', '₹5,000', '₹4,172']) assert.ok(!txt.includes(n), h + ' shows ledger amount ' + n);
+    eq(await s.p.locator('#page a[href^="#/admin"], #page a[href^="#c/"], #page [data-late], #page [data-ledger-id], #page form#od-form, #page [data-accept], #page [data-cancel], #page [data-deliver]').count(), 0);
+  }
+  const html = await s.p.evaluate(() => document.getElementById('page').innerHTML); assert.ok(!html.includes('Secret note'));
+});
+test('Shopkeeper pages are unchanged by the customer timeline: no customer timeline block, same actions and ledger information', async s => {
+  await s.demo(); await s.go('#/admin/orders/demo-order-5'); eq(await s.p.locator('[data-customer-timeline]').count(), 0); eq(await s.p.locator('[data-timeline]').count(), 1);
+  eq(await s.p.locator('[data-accept], [data-deliver], [data-cancel]').count(), 3); await s.go('#/admin/orders'); eq(await s.p.locator('[data-customer-timeline]').count(), 0);
+});
+test('Customer timeline in Hindi and Telugu: translated, no English left, fits 375px and 320px', async s => {
+  await s.demo(); await setDetails(s, 'demo-order-4', { expectedOn: '2026-12-03', note: '' });
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await s.go('#/shop/order/demo-order-4'); await s.p.reload(); await s.p.waitForSelector('[data-customer-timeline]'); eq(await s.p.evaluate(() => document.documentElement.lang || window.H.lang), lang);
+      const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.querySelector('[data-customer-timeline]').innerText }));
+      assert.ok(r.over <= 0, lang + w + ' overflow'); assert.ok(!/[A-Za-z]{4,}/.test(r.txt.replace(/\d{4}/g, '')), lang + ' English left: ' + r.txt); } }
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];

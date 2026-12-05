@@ -185,6 +185,20 @@ function orderText(o) {
     ...o.items.map(i => `${i.qty} x ${H.productName(i)} (${i.unit}) = ${money(i.paise * i.qty)}`),
     t('orderTotal') + ': ' + money(o.total), t('pay_' + o.pay) + ' · ' + t(o.mode), o.address].filter(Boolean).join('\n');
 }
+/* What the customer sees of an order's progress: only steps and dates, nothing from the shopkeeper's side. */
+function customerTimeline(o) {
+  const steps = o.history || [], when = st => { const h = steps.find(x => x.status === st); return h && h.on ? H.niceDate(h.on) : ''; };
+  const wasAccepted = o.status === 'accepted' || o.status === 'delivered' || steps.some(x => x.status === 'accepted');
+  const list = [['placed', 'tlPlaced', true, o.history ? when('placed') : H.niceDate(o.date)]];
+  list.push(['accepted', 'tlAccepted', wasAccepted, wasAccepted ? when('accepted') : '']);
+  if (o.status === 'cancelled') { if (!wasAccepted) list.pop(); list.push(['cancelled', 'tlCancelled', true, when('cancelled')]); }
+  else list.push(['delivered', 'tlDelivered', o.status === 'delivered', o.status === 'delivered' ? (o.deliveredOn ? H.niceDate(o.deliveredOn) : when('delivered')) : '']);
+  const open = o.status === 'placed' || o.status === 'accepted';
+  return el('section', { class: 'card', 'data-customer-timeline': '' }, el('h2', {}, t('tlTitle')),
+    el('ol', { class: 'timeline cust' }, list.map(([k, key, done, on]) => el('li', { 'data-step': k, class: done ? 'done' : 'todo' },
+      el('strong', {}, t(key)), el('span', { class: 'muted' }, done ? on : t('tlWaiting'))))),
+    open && o.expectedOn ? el('p', { class: 'note', 'data-expected': '' }, t('tlExpected', { date: H.niceDate(o.expectedOn) })) : null);
+}
 function orderDetail(id, confirmed) {
   const o = H.order(id);
   if (!o) return [H.emptyState(t('orderMissing'), el('a', { class: 'btn', href: '#/shop/orders' }, t('orderHistory')))];
@@ -206,7 +220,8 @@ function orderDetail(id, confirmed) {
       el('div', { class: 'actions' },
         shopPhone && open ? el('a', { class: 'btn wa', id: 'send-order', href: H.waLink(shopPhone, orderText(o)), target: '_blank', rel: 'noopener' }, t('sendOrderWa')) : null,
         el('a', { class: 'btn ghost', href: '#/shop/orders' }, t('orderHistory')),
-        el('a', { class: 'btn ghost', href: '#/shop/products' }, t('keepShopping'))))];
+        el('a', { class: 'btn ghost', href: '#/shop/products' }, t('keepShopping')))),
+    customerTimeline(o)];
 }
 
 function orders() {
