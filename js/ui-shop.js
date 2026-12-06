@@ -193,6 +193,10 @@ function customerTimeline(o) {
   list.push(['accepted', 'tlAccepted', wasAccepted, wasAccepted ? when('accepted') : '']);
   if (o.status === 'cancelled') { if (!wasAccepted) list.pop(); list.push(['cancelled', 'tlCancelled', true, when('cancelled')]); }
   else list.push(['delivered', 'tlDelivered', o.status === 'delivered', o.status === 'delivered' ? (o.deliveredOn ? H.niceDate(o.deliveredOn) : when('delivered')) : '']);
+  if ((o.returns || []).length) { /* only that something came back, and when: never an amount */
+    const full = H.returnState(o) === 'full', last = o.returns[o.returns.length - 1];
+    list.push(['returned', full ? 'tlReturnedFull' : 'tlReturnedPart', true, H.niceDate(last.on)]);
+  }
   const open = o.status === 'placed' || o.status === 'accepted';
   return el('section', { class: 'card', 'data-customer-timeline': '' }, el('h2', {}, t('tlTitle')),
     el('ol', { class: 'timeline cust' }, list.map(([k, key, done, on]) => el('li', { 'data-step': k, class: done ? 'done' : 'todo' },

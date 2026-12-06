@@ -54,7 +54,8 @@ const isOpen = o => o.status === 'placed' || o.status === 'accepted';
 const isLate = o => isOpen(o) && !!o.expectedOn && o.expectedOn < H.today();
 const adminBadge = o => el('span', { class: 'badge ' + o.status, 'data-badge': o.status }, t(o.status === 'placed' ? 'stNew' : 'st_' + o.status));
 const lateBadge = o => isLate(o) ? el('span', { class: 'badge late', 'data-late': '', title: t('lateTip', { date: H.niceDate(o.expectedOn) }) }, t('lateBadge')) : null;
-const badges = o => el('span', { class: 'badges' }, adminBadge(o), lateBadge(o));
+const returnBadge = o => { const r = H.returnState(o); return r === 'none' ? null : el('span', { class: 'badge ' + (r === 'full' ? 'returned' : 'partReturned'), 'data-return-badge': r }, t(r === 'full' ? 'rtBadgeFull' : 'rtBadgePart')); };
+const badges = o => el('span', { class: 'badges' }, adminBadge(o), returnBadge(o), lateBadge(o));
 
 function orderParts(o) {
   const open = o.status === 'placed' || o.status === 'accepted';
@@ -158,6 +159,112 @@ function ledgerBlock(o, link) {
   }
   return el('p', { class: 'note', 'data-ledger-block': '' }, t(o.status === 'cancelled' ? 'odLedgerCancelled' : o.pay === 'credit' && isOpen(o) ? (o.paidNow ? 'odLedgerWillPart' : 'odLedgerWillCredit') : 'odLedgerNone'));
 }
+
+/* ---------- returning items of a delivered order (Stage 5B) ---------- */
+let retDraft = null;
+const freshRet = id => ({ id, qty: {}, restock: true, refund: false, method: 'cash', amt: '', amtEdited: false, confirmPrev: false, date: '', note: '',
+  token: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) });
+/* What would happen, worked out by the real ledger functions on a throw-away copy, so the preview cannot disagree with the result. */
+function retPreview(o, link, d) {
+  const key = link.entry.order, M = H.model;
+  const value = o.items.reduce((n, i) => n + (d.qty[i.pid] || 0) * i.paise, 0);
+  const db = H.ledger.copy(), c = db.customers.find(x => x.phone === link.customer.phone);
+  const before = M.summary(c), lo = before.byId.get(key);
+  const res = { value, moved: 0, outAfter: Math.max(0, lo.outstanding), advAfter: before.available, maxRefund: before.available, problem: '' };
+  if (!value) return res;
+  try {
+    M.addReturn(db, c, { order: key, paise: value, date: d.date || H.today(), note: '' });
+    const after = M.summary(c);
+    res.moved = after.available - before.available; res.outAfter = Math.max(0, after.byId.get(key).outstanding); res.advAfter = after.available; res.maxRefund = after.available;
+  } catch (e) { res.problem = H.errorText(e); }
+  return res;
+}
+function returnsHistory(o) {
+  if (!(o.returns || []).length) return null;
+  return el('section', { class: 'card', 'data-returns': '' }, el('h2', {}, t('rtHistory')),
+    el('ul', { class: 'plain' }, [...o.returns].reverse().map(r => el('li', { 'data-return': r.id },
+      el('p', { class: 'total-row' }, el('strong', {}, H.niceDate(r.on) + (r.at ? ' · ' + r.at : '')), el('strong', {}, money(r.paise))),
+      el('ul', {}, r.items.map(i => el('li', { class: 'muted' }, t('rtLine', { qty: i.qty, name: H.productName(i), price: money(i.paise) }) + ' · ' + t(i.back ? 'rtItemBack' : 'rtItemNotBack')))),
+      r.refunded ? el('p', { class: 'muted', 'data-return-refund': '' }, t('rtRefundedLine', { amt: money(r.refunded) })) : null,
+      r.note ? el('p', { class: 'muted' }, r.note) : null))));
+}
+function returnCard(o, link) {
+  const lo = link && H.model.summary(link.customer).byId.get(link.entry.order);
+  const card = (...kids) => el('section', { class: 'card', id: 'return-card', 'data-return-card': '' }, el('h2', {}, t('rtTitle')), ...kids);
+  if (!lo || lo.ordered <= 0) return { node: card(el('p', { class: 'note', 'data-ret-nolink': '' }, t('eRetNoLink'))) };
+  if (H.returnState(o) === 'full' || lo.ordered - lo.returned <= 0) return { node: card(el('p', { class: 'note', 'data-ret-all': '' }, t('rtAllBack'))) };
+  if (!retDraft || retDraft.id !== o.id) retDraft = freshRet(o.id);
+  const d = retDraft;
+  const lines = o.items.map(i => ({ i, left: i.qty - H.returnedQty(o, i.pid), back: H.returnedQty(o, i.pid) }));
+  const rows = el('ul', { class: 'plain', id: 'rt-lines' });
+  const dateIn = el('input', { id: 'rt-date', type: 'date', min: lo.date, max: H.today() }); dateIn.value = d.date || H.today();
+  const restock = el('input', { id: 'rt-restock', type: 'checkbox' }); restock.checked = d.restock;
+  const refund = el('input', { id: 'rt-refund', type: 'checkbox' }); refund.checked = d.refund;
+  const method = el('select', { id: 'rt-method' }, ['cash', 'upi'].map(v => el('option', { value: v }, t('pay_' + v)))); method.value = d.method;
+  const amt = el('input', { id: 'rt-refund-amt', inputmode: 'decimal', autocomplete: 'off' }); amt.value = d.amt;
+  const confirm = el('input', { id: 'rt-confirm-prev', type: 'checkbox' }); confirm.checked = d.confirmPrev;
+  const note = el('input', { id: 'rt-note', maxlength: 200, autocomplete: 'off' }); note.value = d.note;
+  const refundBox = el('div', { id: 'rt-refund-box' }), usesPrev = el('div', { id: 'rt-uses-prev' }), preview = el('div', { class: 'card', id: 'rt-preview', 'aria-live': 'polite' });
+  const msg = el('p', { class: 'msg', id: 'rt-msg', role: 'alert' });
+  restock.addEventListener('change', () => { d.restock = restock.checked; refresh(); });
+  refund.addEventListener('change', () => { d.refund = refund.checked; if (!d.refund) { d.amtEdited = false; d.confirmPrev = false; } refresh(); });
+  method.addEventListener('change', () => { d.method = method.value; refresh(); });
+  amt.addEventListener('input', () => { d.amt = amt.value; d.amtEdited = true; d.confirmPrev = false; refresh(); });
+  confirm.addEventListener('change', () => { d.confirmPrev = confirm.checked; refresh(); });
+  dateIn.addEventListener('input', () => { d.date = dateIn.value; refresh(); });
+  note.addEventListener('input', () => { d.note = note.value; });
+  const submit = H.confirmButton(t('rtSubmit'), { id: 'rt-submit', class: 'btn' }, () => {
+    try {
+      const p = retPreview(o, link, d), got = d.refund ? (d.amt.trim() === '' ? 0 : H.toPaise(d.amt)) : 0;
+      if (got === null) throw new H.AppError('eRefBad');
+      H.returnItems(o.id, { items: o.items.map(i => ({ pid: i.pid, qty: d.qty[i.pid] || 0 })), date: d.date || H.today(), restock: d.restock, note: d.note, token: d.token,
+        refund: got > 0 ? { paise: got, method: d.method, confirmPrevious: d.confirmPrev } : undefined });
+      retDraft = null; H.render({ fresh: true }); flash(t('rtDone'), false);
+    } catch (e) { H.shopBox.reload(); H.ledger.reload(); refresh(); H.say('rt-msg', H.errorText(e), true); }
+  });
+  function refresh() {
+    rows.replaceChildren(...lines.map(({ i, left, back }) => {
+      const n = d.qty[i.pid] || 0, set = v => { const q = Math.max(0, Math.min(v, left)); if (q) d.qty[i.pid] = q; else delete d.qty[i.pid]; d.confirmPrev = false; refresh(); };
+      return el('li', { class: 'card inventory', 'data-rt-line': i.pid },
+        el('div', { class: 'who' }, el('strong', {}, H.productName(i)),
+          el('span', { class: 'muted block' }, i.unit + ' · ' + money(i.paise) + ' ' + t('rtEach')),
+          el('span', { class: 'muted block', 'data-rt-counts': '' }, t('rtCounts', { sold: i.qty, back, left }))),
+        left > 0 ? el('div', { class: 'stepper', role: 'group', 'aria-label': H.productName(i) },
+          el('button', { type: 'button', 'data-rt-dec': i.pid, 'aria-label': t('less'), disabled: n === 0, onclick: () => set(n - 1) }, '−'),
+          el('span', { class: 'qty', 'data-rt-qty': i.pid }, String(n)),
+          el('button', { type: 'button', 'data-rt-inc': i.pid, 'aria-label': t('more'), disabled: n >= left, onclick: () => set(n + 1) }, '+')) : el('span', { class: 'muted' }, ''));
+    }));
+    const p = retPreview(o, link, d);
+    const canRefund = p.value > 0 && p.maxRefund > 0;
+    if (!canRefund && d.refund) { d.refund = false; refund.checked = false; }
+    refund.disabled = !canRefund;
+    if (d.refund && !d.amtEdited) { d.amt = p.moved ? String(p.moved / 100) : ''; amt.value = d.amt; }
+    refundBox.hidden = !d.refund;
+    const got = d.refund ? (d.amt.trim() === '' ? 0 : H.toPaise(d.amt)) : 0, used = got > p.moved ? got - p.moved : 0;
+    confirm.checked = d.confirmPrev;
+    usesPrev.replaceChildren(...(d.refund && used > 0 ? [el('p', { class: 'note', 'data-rt-uses-prev': '' }, t('rtUsesPrev', { used: money(used), moved: money(p.moved) })),
+      el('label', { class: 'check' }, confirm, el('span', {}, t('rtConfirmPrev')))] : []));
+    const items = lines.reduce((n, l) => n + (d.qty[l.i.pid] || 0), 0);
+    const bad = got === null ? t('eRefBad') : got > p.maxRefund ? t('rtRefundTooBig', { max: money(p.maxRefund) }) : '';
+    const row = (k, v, a) => el('p', { class: 'total-row' }, el('span', {}, k), el('strong', { [a]: '' }, v));
+    preview.replaceChildren(el('h3', {}, t('rtPreview')),
+      row(t('rtValue'), money(p.value), 'data-rt-value'),
+      row(t('rtStock'), items === 0 ? '—' : d.restock ? t('rtStockBack', { n: items }) : t('rtStockNo'), 'data-rt-stock'),
+      row(t('rtAdvanceNew'), money(p.moved), 'data-rt-moved'),
+      row(t('rtRefundLine'), money(got || 0), 'data-rt-refund-line'),
+      row(t('rtAdvanceAfter'), money(p.advAfter - (got || 0)), 'data-rt-adv-after'),
+      row(t('rtStillOwed'), money(p.outAfter), 'data-rt-owed'),
+      ...(p.problem ? [el('p', { class: 'msg bad', 'data-rt-problem': '' }, p.problem)] : []), ...(bad ? [el('p', { class: 'msg bad', 'data-rt-bad': '' }, bad)] : []),
+      ...(items === 0 ? [el('p', { class: 'muted' }, t('rtNothing'))] : []));
+    submit.disabled = items === 0 || !!p.problem || !!bad || (used > 0 && !d.confirmPrev);
+  }
+  const node = card(rows, el('div', {}, el('label', { for: 'rt-date' }, t('rtDate')), dateIn),
+    el('label', { class: 'check' }, restock, el('span', {}, t('rtRestock'))), el('p', { class: 'muted' }, t('rtRestockHelp')),
+    el('label', { class: 'check' }, refund, el('span', {}, t('rtRefund'))),
+    refundBox, usesPrev, el('div', {}, el('label', { for: 'rt-note' }, t('rtNote')), note), preview, msg, el('div', { class: 'actions' }, submit));
+  refundBox.append(el('div', {}, el('label', { for: 'rt-method' }, t('rtMethod')), method), el('div', {}, el('label', { for: 'rt-refund-amt' }, t('rtRefundAmt')), amt));
+  return { node, refresh };
+}
 function orderDetail(id) {
   const o = H.order(id);
   const back = el('a', { class: 'btn ghost', id: 'back-orders', href: '#/admin/orders' }, t('backOrders'));
@@ -180,9 +287,10 @@ function orderDetail(id) {
     catch (e) { H.shopBox.reload(); H.say('od-msg', H.errorText(e), true); }
   });
   const readOnly = !open && (o.expectedOn || o.note) ? el('div', {}, o.expectedOn ? el('p', { class: 'muted', 'data-expected': '' }, t('expectedOn', { date: H.niceDate(o.expectedOn) })) : null, o.note ? el('p', { class: 'muted', 'data-note': '' }, t('noteLine', { note: o.note })) : null) : null;
+  const rc = o.status === 'delivered' ? returnCard(o, link) : null;
   const made = state.created && state.created.id === o.id ? state.created : null;
   state.created = null;
-  return [back, made ? el('p', { class: 'msg ok', role: 'status', 'data-created': '' }, t(made.delivered ? 'coDelivered' : 'coCreated', { no: o.no })) : null,
+  const nodes = [back, made ? el('p', { class: 'msg ok', role: 'status', 'data-created': '' }, t(made.delivered ? 'coDelivered' : 'coCreated', { no: o.no })) : null,
     el('h1', {}, t('orderNo', { no: o.no }), ' ', badges(o), o.createdBy === 'shopkeeper' ? el('small', { class: 'muted block', 'data-created-by': '' }, t('createdBy_shopkeeper')) : null),
     el('div', { class: 'split even', 'data-order-detail': o.id, 'data-status': o.status },
       el('section', { class: 'card' }, el('h2', {}, t('odItems')), H.orderItems(o),
@@ -198,7 +306,9 @@ function orderDetail(id) {
     el('section', { class: 'card' }, el('h2', {}, t('odEdit')), open ? form : el('p', { class: 'note' }, t('odClosedEdit')), readOnly),
     el('section', { class: 'card' }, el('h2', {}, t('odNextActions')), actions,
       o.status === 'delivered' ? el('p', { class: 'note', 'data-no-cancel': '' }, t('odNoCancel')) : null,
-      o.status === 'cancelled' ? el('p', { class: 'note', 'data-closed': '' }, t('odDone')) : null)];
+      o.status === 'cancelled' ? el('p', { class: 'note', 'data-closed': '' }, t('odDone')) : null),
+    rc ? rc.node : null, returnsHistory(o)];
+  return { nodes, after: rc && rc.refresh };
 }
 
 /* ---------- create an order (shopkeeper) ---------- */

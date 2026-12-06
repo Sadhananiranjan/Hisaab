@@ -1821,6 +1821,96 @@ test('Demo shop is now Balaji Kirana Store (demo data only); the shop-name setti
   await s.demo(); eq((await s.ledger()).shop, 'Balaji Kirana Store (Demo)'); has(await s.text('header'), 'Balaji Kirana Store'); eq((await s.ledger()).customers.length, 6); eq(await s.p.evaluate(() => window.H.totalDue()), 1182000);
   eq((await s.ledger()).customers.find(c => c.phone === '9000000101').name, 'Ravi Kumar');
 });
+group('Stage 5B: return screen and refund option');
+const soldPaid = async (s, phone) => { const p2 = await secondProd(s), a = await prod(s, PA); return soldOrder(s, phone, { received: String((3 * a.paise + 2 * p2.paise) / 100), via: 'cash' }); };
+const openOrd = async (s, id) => { await s.go('#/admin/orders/' + id); await s.p.reload(); await s.p.waitForSelector('#return-card'); };
+const bump = async (s, pid, n) => { for (let i = 0; i < n; i++) await s.p.click(`[data-rt-inc="${pid}"]`); };
+const pv = (s, k) => s.text(`#rt-preview [data-rt-${k}]`);
+test('Return card shows products, original price, sold / returned / can-return counts; nothing selected means submit is off', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000801'); await openOrd(s, o.order.id);
+  eq(await s.p.locator('[data-rt-line]').count(), 2); has(await s.text(`[data-rt-line="${PA}"]`), 'Sold 3 · Returned 0 · Can return 3'); has(await s.text(`[data-rt-line="${PA}"]`), '₹' + o.atta.paise / 100 + ' each');
+  assert.ok(await s.p.isDisabled('#rt-submit')); assert.ok(await s.p.isChecked('#rt-restock')); assert.ok(!(await s.p.isChecked('#rt-refund')));
+  eq(await s.p.inputValue('#rt-date'), '2026-12-01');
+});
+test('Live preview follows the quantities: value, stock effect and what is still owed (unpaid order, no refund possible)', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000802'); await openOrd(s, o.order.id);
+  await bump(s, PA, 2); eq(await pv(s, 'value'), '₹' + (o.atta.paise * 2) / 100); has(await pv(s, 'stock'), '2 item(s)'); eq(await pv(s, 'moved'), '₹0'); eq(await pv(s, 'owed'), '₹' + (o.order.total - o.atta.paise * 2) / 100);
+  assert.ok(await s.p.isDisabled('#rt-refund')); await s.p.uncheck('#rt-restock'); has(await pv(s, 'stock'), 'Unchanged'); assert.ok(!(await s.p.isDisabled('#rt-submit')));
+  await bump(s, PA, 1); has(await s.text(`[data-rt-qty="${PA}"]`), '3'); assert.ok(await s.p.isDisabled(`[data-rt-inc="${PA}"]`));
+});
+test('Partial return through the screen restocks once, shows Part returned and history; second partial then Returned; card says all returned', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000803'); const a0 = await stockOf(s, PA); await openOrd(s, o.order.id);
+  await bump(s, PA, 1); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return-badge="partial"]');
+  eq(await stockOf(s, PA), a0 + 1); eq(await s.p.locator('[data-return]').count(), 1); has(await s.text('[data-returns]'), 'back in stock'); has(await s.text(`[data-rt-line="${PA}"]`), 'Returned 1 · Can return 2');
+  let k = await pk(s, o.phone, o.key); eq(k.st, 'partReturned');
+  await s.go('#/admin/orders'); has(await s.text('body'), 'Part returned');
+  await openOrd(s, o.order.id); await bump(s, PA, 2); await bump(s, o.p2.id, 2); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return-badge="full"]');
+  eq(await s.p.locator('[data-return]').count(), 2); eq(await s.p.locator('[data-ret-all]').count(), 1); eq(await s.p.locator('#rt-submit').count(), 0); k = await pk(s, o.phone, o.key); eq(k.st, 'returned'); eq(k.out, 0);
+});
+test('Not putting back in stock leaves stock alone and the history says so', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000804'); const a0 = await stockOf(s, PA); await openOrd(s, o.order.id);
+  await bump(s, PA, 1); await s.p.uncheck('#rt-restock'); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return]');
+  eq(await stockOf(s, PA), a0); has(await s.text('[data-returns]'), 'not put back in stock');
+});
+test('Paid order: value moves into advance, refund defaults to that amount, cash refund pays it out', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000805'); await openOrd(s, o.order.id);
+  await bump(s, PA, 1); eq(await pv(s, 'moved'), '₹' + o.atta.paise / 100); assert.ok(!(await s.p.isDisabled('#rt-refund'))); await s.p.check('#rt-refund');
+  eq(await s.p.inputValue('#rt-refund-amt'), String(o.atta.paise / 100)); eq(await s.p.locator('[data-rt-uses-prev]').count(), 0); eq(await pv(s, 'refund-line'), '₹' + o.atta.paise / 100); eq(await pv(s, 'adv-after'), '₹0');
+  await s.p.selectOption('#rt-method', 'upi'); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return-refund]');
+  const k = await pk(s, o.phone, o.key); eq(k.adv, 0); const c = await custOf(s, o.phone); assert.ok(c.entries.some(e => e.kind === 'refund' && e.method === 'upi' && e.paise === o.atta.paise));
+});
+test('Without a refund the money stays as customer advance', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000806'); await openOrd(s, o.order.id); await bump(s, PA, 1); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return]');
+  eq(await s.p.locator('[data-return-refund]').count(), 0); const c = await custOf(s, o.phone); eq(c.entries.filter(e => e.kind === 'refund').length, 0);
+  eq(await s.p.evaluate(p => window.H.model.summary(window.H.ledger.data.customers.find(c => c.phone === p)).advance, o.phone), o.atta.paise);
+});
+test('Refund larger than this return needs the existing advance: explained, needs confirmation, never above available', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000807');
+  /* the customer also holds an extra advance of 100 */
+  await s.p.evaluate(p => { const db = window.H.ledger.copy(), c = db.customers.find(c => c.phone === p); window.H.model.addPayment(db, c, { to: 'advance', paise: 10000, date: '2026-12-01', method: 'cash', note: 'x' }); window.H.ledger.commit(db); }, o.phone);
+  await openOrd(s, o.order.id); await bump(s, PA, 1); await s.p.check('#rt-refund');
+  await s.p.fill('#rt-refund-amt', String(o.atta.paise / 100 + 50)); await s.p.waitForSelector('[data-rt-uses-prev]'); has(await s.text('[data-rt-uses-prev]'), '₹50'); assert.ok(await s.p.isDisabled('#rt-submit'));
+  await s.p.check('#rt-confirm-prev'); assert.ok(!(await s.p.isDisabled('#rt-submit')));
+  await s.p.fill('#rt-refund-amt', '99999'); await s.p.waitForSelector('[data-rt-bad]'); assert.ok(await s.p.isDisabled('#rt-submit')); assert.ok(!(await s.p.isChecked('#rt-confirm-prev')), 'confirmation must be cleared when the amount changes');
+  await s.p.fill('#rt-refund-amt', String(o.atta.paise / 100 + 50)); await s.p.check('#rt-confirm-prev'); assert.ok(await s.p.isChecked('#rt-confirm-prev')); await s.twice('#rt-submit'); await s.p.waitForSelector('[data-return]');
+  const c = await custOf(s, o.phone); eq(c.entries.filter(e => e.kind === 'refund').reduce((a, e) => a + e.paise, 0), o.atta.paise + 5000);
+});
+test('Double submit records one return; over-return by a stale screen is refused with a message and nothing changes', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000808'); const a0 = await stockOf(s, PA); await openOrd(s, o.order.id); await bump(s, PA, 3);
+  /* another tab returns everything first */
+  await retApi(s, o.order.id, { items: [{ pid: PA, qty: 3 }], token: 'other' }); const before = await rawBoth(s);
+  await s.twice('#rt-submit'); await s.p.waitForSelector('#rt-msg:not(:empty)'); assert.deepStrictEqual(await rawBoth(s), before); eq(await stockOf(s, PA), a0 + 3);
+});
+test('Order without a ledger link: clear explanation, no return form', async s => {
+  await s.demo(); await s.p.evaluate(() => { const st = window.H.shopBox.copy(); const o = st.orders.find(o => o.status === 'placed'); o.status = 'delivered'; o.delivered = true; window.H.shopBox.commit(st); window.__oid = o.id; }).catch(() => {});
+  const id = await s.p.evaluate(() => { const o = window.H.shopBox.data.orders.find(o => o.status === 'delivered' && !window.H.creditEntry(o.id)); return o && o.id; });
+  if (!id) return; await s.go('#/admin/orders/' + id); await s.p.reload(); await s.p.waitForSelector('#return-card'); eq(await s.p.locator('[data-ret-nolink]').count(), 1); eq(await s.p.locator('#rt-submit').count(), 0); has(await s.text('[data-ret-nolink]'), 'ledger');
+});
+test('Customer page shows only that items came back and when: no amounts, no money words', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000809'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: o.atta.paise, method: 'cash' } });
+  await s.go('#/shop/order/' + o.order.id); await s.p.reload(); await s.p.waitForSelector('[data-customer-timeline]');
+  const t = await s.text('[data-customer-timeline]'); has(t, 'Items returned'); has(t, '1 Dec'); assert.ok(!/₹/.test(t), t); for (const w of LEAK) assert.ok(!t.includes(w), w);
+  const page = await s.text('#page'); assert.ok(!/refund|Refund|restock/i.test(page));
+  await retApi(s, o.order.id, { items: [{ pid: PA, qty: 2 }, { pid: o.p2.id, qty: 2 }] }); await s.p.reload(); await s.p.waitForSelector('[data-customer-timeline]'); has(await s.text('[data-customer-timeline]'), 'Order returned');
+});
+test('Module 2 amount-only return form shows the hint only for the Return type', async s => {
+  await s.demo(); await s.go('#c/9000000101'); const hint = s.p.locator('#return-hint');
+  assert.ok(!(await hint.isVisible())); await s.p.check('input[value=return]', { force: true }); assert.ok(await hint.isVisible()); has(await hint.innerText(), 'Return items');
+  await s.p.check('input[value=credit]', { force: true }); assert.ok(!(await hint.isVisible()));
+});
+test('Return screen and customer step in Hindi and Telugu: translated, no English left, fits 375px and 320px', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000810');
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await openOrd(s, o.order.id); await bump(s, PA, 1); await s.p.check('#rt-refund');
+      const r = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('return-card').innerText }));
+      assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(Return|Put back|Refund|Sold|Stock|Record|Note|date|What will happen)\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('Return card and history fit at 375px and 320px in English', async s => {
+  await s.demo(); const o = await soldPaid(s, '9000000811'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: o.atta.paise, method: 'upi' } });
+  for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await openOrd(s, o.order.id); await bump(s, PA, 1); await s.p.check('#rt-refund');
+    eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];

@@ -242,3 +242,10 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 #np-list { display:flex; flex-direction:column; gap:8px; }
 #np-list > li { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; width:auto; }
 #np-list > li .who { flex:1; min-width:0; }
+/* Stage 5B: returns */
+.plain { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.badge.returned, .badge.partReturned { background:var(--soft); color:var(--accent); }
+.msg.bad { color:var(--due); }
+#rt-preview h3 { margin:0 0 6px; }
+#rt-lines > li { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; }
+#rt-lines .who { flex:1; min-width:0; }

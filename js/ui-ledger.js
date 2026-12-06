@@ -202,6 +202,7 @@ function syncEntryForm() {
   fillMethod(!!editing);
   if (!editing) { fillTarget(type); $('method').value = $('method').value || 'cash'; }
   $('type-help').textContent = tracked ? t('trackedEditHelp') : editing ? '' : t('help_' + type);
+  $('return-hint').hidden = !!editing || type !== 'return';
   /* Stay visible while a saved screenshot is at stake, so it is never dropped silently. */
   $('shot-wrap').hidden = !payment && !saved;
   $('shot-pick').hidden = !payment;
