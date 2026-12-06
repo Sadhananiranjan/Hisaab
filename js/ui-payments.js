@@ -5,7 +5,7 @@
 const { el, t, money } = H;
 const M = H.model;
 const PAGE = 40;
-const ps = { tab: 'collect', sort: 'high', q: '', open: new Set(), customer: '', kind: 'all', method: '', from: '', to: '', shown: PAGE };
+const ps = { tab: 'collect', sort: 'high', q: '', open: new Set(), customer: '', kind: 'all', method: '', from: '', to: '', shown: PAGE, bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0 };
 
 /* ---------- To collect ---------- */
 const lastPayment = c => c.entries.filter(e => M.read(e).kind === 'payment').reduce((d, e) => (e.date > d ? e.date : d), '');
@@ -107,10 +107,96 @@ function historyView() {
     el('button', { type: 'button', class: 'ghost', id: 'pay-more', onclick: () => { ps.shown += PAGE; fillHistory(); } })];
 }
 
+/* ---------- By order ---------- */
+/* Rows come straight from M.summary. An advance is shown on its own and is NEVER applied to an order:
+   an order that is unpaid stays unpaid even when the customer holds an advance. */
+const STATUS_EN = { unpaid: 'Unpaid', partPaid: 'Part Paid', partReturned: 'Partially Returned', returned: 'Returned', paid: 'Paid' };
+const net0 = c => Math.max(0, H.balanceOf(c)); /* what this customer really owes: never below zero */
+function globalTotals() {
+  const cs = H.ledger.data.customers;
+  return { collect: cs.reduce((a, c) => a + net0(c), 0), ahead: cs.reduce((a, c) => a + Math.max(0, -H.balanceOf(c)), 0), dash: H.totalDue() };
+}
+function dueGroups() {
+  const today = H.today(), q = ps.bq.trim().toLowerCase().replace(/^#/, ''), digits = q.replace(/\D/g, ''), groups = [];
+  const dated = ps.bfrom || ps.bto || ps.bage > 0 || ps.bstatus !== 'all';
+  for (const c of H.ledger.data.customers) {
+    const s = M.summary(c), nameHit = !q || c.name.toLowerCase().includes(q) || c.phone.includes(q) || (digits.length >= 3 && c.phone.includes(digits));
+    const orders = s.orders.filter(o => o.outstanding > 0 && (nameHit || String(o.id).toLowerCase().includes(q))
+      && (ps.bstatus === 'all' || o.payStatus === ps.bstatus) && (!ps.bfrom || o.date >= ps.bfrom) && (!ps.bto || o.date <= ps.bto)
+      && (!(ps.bage > 0) || (o.date && H.daysBetween(o.date, today) >= ps.bage)));
+    const earlier = nameHit && !dated && s.earlier > 0 ? s.earlier : 0;
+    if (!orders.length && !earlier) continue;
+    orders.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+    groups.push({ c, s, orders, earlier, net: net0(c), listed: orders.reduce((a, o) => a + o.outstanding, 0) + earlier, oldest: orders.length ? orders[0].date : '9999-12-31' });
+  }
+  const by = { old: (a, b) => a.oldest.localeCompare(b.oldest) || b.listed - a.listed, high: (a, b) => b.listed - a.listed || a.oldest.localeCompare(b.oldest),
+    name: (a, b) => a.c.name.localeCompare(b.c.name) };
+  return groups.sort(by[ps.bsort] || by.old);
+}
+const sumsOf = gs => ({ orders: gs.reduce((a, g) => a + g.orders.reduce((x, o) => x + o.outstanding, 0), 0), earlier: gs.reduce((a, g) => a + g.earlier, 0),
+  advance: gs.reduce((a, g) => a + g.s.advance, 0), collect: gs.reduce((a, g) => a + g.net, 0) });
+function byOrderCsv(gs) {
+  const rows = [['Customer', 'Phone', 'Row type', 'Order', 'Order date', 'Ordered', 'Returned', 'Paid', 'Outstanding', 'Status', 'Net to collect']];
+  const P = H.plain;
+  for (const g of gs) {
+    for (const o of g.orders) rows.push([g.c.name, g.c.phone, 'Order', o.id, o.date, P(o.ordered), P(o.returned), P(o.paid), P(o.outstanding), STATUS_EN[o.status] || o.status, '']);
+    if (g.earlier > 0) rows.push([g.c.name, g.c.phone, 'Earlier balance', '', '', '', '', '', P(g.earlier), '', '']);
+    if (g.s.advance > 0) rows.push([g.c.name, g.c.phone, 'Advance', '', '', '', '', '', P(-g.s.advance), 'Not applied to any order', '']);
+    rows.push([g.c.name, g.c.phone, 'Customer net to collect', '', '', '', '', '', '', '', P(g.net)]);
+  }
+  const t = sumsOf(gs);
+  rows.push(['', '', 'Total dues listed', '', '', '', '', '', P(t.orders + t.earlier), '', '']);
+  rows.push(['', '', 'Total advances', '', '', '', '', '', P(-t.advance), '', '']);
+  rows.push(['', '', 'Total to collect', '', '', '', '', '', '', '', P(t.collect)]);
+  return rows;
+}
+function groupCard(g) {
+  const { c, s } = g;
+  const line = (k, v, a) => el('p', { class: 'total-row' }, el('span', { class: 'muted' }, k), el('strong', a || {}, v));
+  return el('li', { class: 'card pay-card', 'data-by-customer': c.phone },
+    el('p', { class: 'total-row' }, el('span', { class: 'who' }, el('strong', {}, c.name), el('span', { class: 'muted block' }, c.phone)),
+      el('span', { class: 'right' }, el('span', { class: 'muted block' }, t('byNet')), el('strong', { class: 'due', 'data-by-net': '' }, money(g.net)))),
+    ...g.orders.map(o => el('div', { class: 'by-order', 'data-by-order': o.id },
+      el('p', { class: 'total-row' }, el('strong', {}, t('payOrder', { id: o.id }) + (o.date ? ' · ' + H.niceDate(o.date) : '')), el('span', { class: 'badge st-' + o.status, 'data-by-status': o.status }, t('st_' + o.status))),
+      line(t('byOrdered'), money(o.ordered)), ...(o.returned > 0 ? [line(t('byReturned'), money(o.returned))] : []), line(t('byPaid'), money(o.paid)),
+      line(t('byOwed'), money(o.outstanding), { 'data-by-owed': '' }))),
+    ...(g.earlier > 0 ? [el('div', { class: 'by-order', 'data-by-earlier': '' }, line(t('payEarlier'), money(g.earlier), { 'data-by-owed': '' }))] : []),
+    ...(s.advance > 0 ? [el('p', { class: 'note', 'data-by-advance': '' }, t('payAdvance') + ': ' + money(s.advance) + ' — ' + t('byAdvNote'))] : []),
+    ...(g.net === 0 && g.listed > 0 ? [el('p', { class: 'muted', 'data-by-covered': '' }, t('byCovered'))] : []),
+    el('a', { class: 'btn ghost', href: '#c/' + c.phone }, t('openLedger')));
+}
+function fillByOrder() {
+  const gs = dueGroups(), tot = sumsOf(gs), all = globalTotals();
+  H.$('by-list').replaceChildren(...gs.map(groupCard));
+  H.$('by-empty').textContent = gs.length ? '' : t('byNone');
+  const row = (k, v, a) => el('p', { class: 'total-row' }, el('span', {}, k), el('strong', { [a]: '' }, v));
+  H.$('by-totals').replaceChildren(row(t('byTotOrders'), money(tot.orders), 'data-by-tot-orders'), row(t('byTotEarlier'), money(tot.earlier), 'data-by-tot-earlier'),
+    row(t('byTotAdvance'), money(tot.advance), 'data-by-tot-advance'), row(t('byTotCollect'), money(tot.collect), 'data-by-tot-collect'), el('p', { class: 'muted' }, t('byTotNote')),
+    el('hr', {}), row(t('byAllCollect'), money(all.collect), 'data-by-all-collect'), row(t('byAllAhead'), money(all.ahead), 'data-by-all-ahead'), row(t('payDash'), money(all.dash), 'data-by-all-dash'));
+}
+function byOrderView() {
+  const redo = fillByOrder;
+  const search = el('input', { id: 'by-search', type: 'search', autocomplete: 'off', placeholder: t('byPlaceholder'), 'aria-label': t('byPlaceholder') }); search.value = ps.bq;
+  search.addEventListener('input', () => { ps.bq = search.value; redo(); });
+  const sel = (id, label, opts, key, num) => { const n = el('select', { id }, opts.map(([v, k]) => el('option', { value: String(v) }, t(k)))); n.value = String(ps[key]);
+    n.addEventListener('change', () => { ps[key] = num ? Number(n.value) : n.value; redo(); }); return el('div', {}, el('label', { for: id }, label), n); };
+  const from = el('input', { id: 'by-from', type: 'date' }), to = el('input', { id: 'by-to', type: 'date' }); from.value = ps.bfrom; to.value = ps.bto;
+  from.addEventListener('input', () => { ps.bfrom = from.value; redo(); }); to.addEventListener('input', () => { ps.bto = to.value; redo(); });
+  const clear = el('button', { type: 'button', class: 'ghost', id: 'by-clear', onclick: () => { Object.assign(ps, { bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0 }); H.render(); } }, t('payClear'));
+  const csv = el('button', { type: 'button', id: 'by-csv', onclick: () => { const gs = dueGroups(); if (!gs.length) return H.say('page-msg', t('nothingToExport'), true); H.downloadCsv('hisaab-dues-by-order', byOrderCsv(gs)); H.say('page-msg', t('downloaded'), false); } }, t('csv'));
+  return [search, el('div', { class: 'card pay-filters' },
+    sel('by-sort', t('paySort'), [['old', 'byOldest'], ['high', 'paySortHigh'], ['name', 'byName']], 'bsort'),
+    sel('by-status', t('byStatusF'), [['all', 'payTypeAll'], ['unpaid', 'st_unpaid'], ['partPaid', 'st_partPaid']], 'bstatus'),
+    sel('by-age', t('byAge'), [[0, 'byAnyAge'], [7, 'byOlder7'], [30, 'byOlder30'], [60, 'byOlder60']], 'bage', true),
+    el('div', {}, el('label', { for: 'by-from' }, t('byOrderFrom')), from), el('div', {}, el('label', { for: 'by-to' }, t('byOrderTo')), to), clear),
+    el('div', { class: 'card', id: 'by-totals' }), csv, el('ul', { class: 'plain', id: 'by-list' }), el('p', { class: 'muted', id: 'by-empty' })];
+}
+H.byOrderCsvRows = () => byOrderCsv(dueGroups());
+
 function payments() {
   const tab = (k, key) => el('button', { type: 'button', class: 'chip', id: 'pay-tab-' + k, 'aria-pressed': String(ps.tab === k), onclick: () => { ps.tab = k; H.render(); } }, t(key));
-  return { nodes: [el('h1', {}, t('payTitle')), el('div', { class: 'chips', role: 'group' }, tab('collect', 'payTabCollect'), tab('history', 'payTabHistory')),
-    ...(ps.tab === 'collect' ? collectView() : historyView())], after: ps.tab === 'collect' ? fillCollect : fillHistory };
+  const views = { collect: [collectView, fillCollect], history: [historyView, fillHistory], orders: [byOrderView, fillByOrder] }[ps.tab];
+  return { nodes: [el('h1', {}, t('payTitle')), el('div', { class: 'chips', role: 'group' }, tab('collect', 'payTabCollect'), tab('orders', 'payTabOrders'), tab('history', 'payTabHistory')), ...views[0]()], after: views[1] };
 }
 H.adminPages.payments = payments;
 })();

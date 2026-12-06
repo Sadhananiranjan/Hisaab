@@ -258,3 +258,7 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 .badge.pay-refund { background:#fdecc8; color:#7a4b00; }
 .badge.pay-return { background:#e6eefc; color:#1e3a8a; }
 #pay-more { width:100%; margin:8px 0; }
+/* Stage 5D: dues by order */
+.by-order { border-top:1px solid var(--edge); padding-top:8px; margin-top:8px; }
+.by-order .total-row { margin:4px 0; }
+.pay-card .right { text-align:right; }

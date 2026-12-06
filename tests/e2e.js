@@ -2026,6 +2026,107 @@ test('Payments screen fits 375px and 320px in English', async s => {
     await s.p.click('#pay-tab-history'); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
   await s.p.setViewportSize({ width: 375, height: 800 });
 });
+group('Stage 5D: Dues by order');
+const byGo = async s => { await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('#pay-tab-orders'); await s.p.click('#pay-tab-orders'); await s.p.waitForSelector('#by-totals'); await s.p.waitForSelector('#by-list', { state: 'attached' }); };
+/* Builds customers with exact dues and advances, using the real Module 2 functions. spec: [{phone, name, orders:[rupees...], advance: rupees, paid: [rupees per order]}] */
+const build = (s, spec) => s.p.evaluate(sp => { const H = window.H, M = H.model, db = H.ledger.copy();
+  for (const x of sp) { let c = db.customers.find(c => c.phone === x.phone); if (!c) { c = { name: x.name, phone: x.phone, entries: [] }; db.customers.push(c); }
+    (x.orders || []).forEach((r, i) => { const id = x.phone.slice(-3) + 'O' + (i + 1); M.addOrder(db, c, { order: id, date: x.dates ? x.dates[i] : '2026-11-1' + (i + 1), paise: r * 100, note: 'o' });
+      if (x.paid && x.paid[i]) M.addPayment(db, c, { order: id, paise: x.paid[i] * 100, date: '2026-11-20', method: 'cash', note: 'p' }); });
+    if (x.advance) M.addPayment(db, c, { to: 'advance', paise: x.advance * 100, date: '2026-11-25', method: 'cash', note: 'a' }); }
+  H.ledger.commit(db); }, spec);
+const cleanLedger = s => s.p.evaluate(() => { const db = window.H.ledger.copy(); db.customers = []; window.H.ledger.commit(db); });
+const fresh5d = async (s, spec) => { await s.demo(); await cleanLedger(s); await build(s, spec); };
+const T = (s, k) => s.text(`[data-by-${k}]`);
+const csvRows = async s => { const [dl] = await Promise.all([s.p.waitForEvent('download'), s.p.click('#by-csv')]); const txt = require('fs').readFileSync(await dl.path(), 'utf8').replace(/^﻿/, '');
+  return txt.split('\r\n').map(l => l.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map(c => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'))).map(r => r.slice(0, 11)); };
+const RECON = [{ phone: '9100000001', name: 'A Dues And Advance', orders: [1000], advance: 200 }, { phone: '9100000002', name: 'B Advance Only', advance: 500 }, { phone: '9100000003', name: 'C Advance Bigger', orders: [100], advance: 150 }];
+test('Reconciliation rule: ₹1,000 dues + ₹200 advance, ₹0 dues + ₹500 advance, ₹100 dues + ₹150 advance — total to collect is ₹800, not ₹300', async s => {
+  await fresh5d(s, RECON); await byGo(s);
+  eq(await T(s, 'all-collect'), '₹800'); eq(await s.p.evaluate(() => window.H.ledger.data.customers.reduce((a, c) => a + Math.max(0, window.H.balanceOf(c)), 0)), 80000);
+  eq(await T(s, 'tot-collect'), '₹800'); eq(await T(s, 'all-ahead'), '₹550'); eq(await T(s, 'all-dash'), '₹250'); eq(await s.p.evaluate(() => window.H.totalDue()), 25000);
+  assert.notStrictEqual(await T(s, 'all-collect'), '₹300');
+  eq(await s.text('[data-by-customer="9100000001"] [data-by-net]'), '₹800'); eq(await s.text('[data-by-customer="9100000003"] [data-by-net]'), '₹0'); eq(await s.p.locator('[data-by-customer="9100000002"]').count(), 0);
+  /* same total as the To collect tab */
+  await s.p.click('#pay-tab-collect'); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), '₹800');
+  await s.go('#/admin'); has(await s.text('#stat-due'), '₹250');
+});
+test('Advance is never applied to an order: the order stays unpaid and still owed, the advance is a separate line', async s => {
+  await fresh5d(s, RECON); await byGo(s); const c = '[data-by-customer="9100000003"]';
+  eq(await s.text(`${c} [data-by-order] [data-by-owed]`), '₹100'); eq(await s.p.getAttribute(`${c} [data-by-status]`, 'data-by-status'), 'unpaid'); has(await s.text(`${c} [data-by-advance]`), '₹150'); has(await s.text(`${c} [data-by-advance]`), 'not applied');
+  eq(await s.p.locator(`${c} [data-by-covered]`).count(), 1); eq(await s.text(`${c} [data-by-net]`), '₹0');
+  const k = await s.p.evaluate(() => { const c = window.H.ledger.data.customers.find(c => c.phone === '9100000003'); const o = window.H.model.summary(c).orders[0]; return { out: o.outstanding, paid: o.paid }; }); eq(k.out, 10000); eq(k.paid, 0);
+});
+test('Multiple customers with different dues and advances: the total is the sum of each customer\'s own net, never below zero', async s => {
+  await fresh5d(s, [{ phone: '9100000011', name: 'M1', orders: [500, 300], advance: 100 }, { phone: '9100000012', name: 'M2', orders: [200], advance: 900 }, { phone: '9100000013', name: 'M3', orders: [750], paid: [250] },
+    { phone: '9100000014', name: 'M4', orders: [400], paid: [400], advance: 50 }, { phone: '9100000015', name: 'M5', advance: 75 }]); await byGo(s);
+  eq(await T(s, 'all-collect'), '₹1,200'); /* 700 + 0 + 500 + 0 + 0 */ eq(await T(s, 'tot-collect'), '₹1,200'); eq(await T(s, 'all-ahead'), '₹825'); /* M2 700 + M4 50 + M5 75 */ eq(await T(s, 'all-dash'), '₹375'); /* 1,200 - 825 */
+  for (const [ph, n] of [['9100000011', '₹700'], ['9100000012', '₹0'], ['9100000013', '₹500']]) eq(await s.text(`[data-by-customer="${ph}"] [data-by-net]`), n);
+  eq(await s.p.locator('[data-by-customer="9100000014"], [data-by-customer="9100000015"]').count(), 0);
+});
+test('Part payment, several orders, fully paid orders: order rows show ordered, returned, paid and still owed from the ledger', async s => {
+  await fresh5d(s, [{ phone: '9100000021', name: 'P1', orders: [600, 400, 300], paid: [200, 400, 0] }]); await byGo(s); const c = '[data-by-customer="9100000021"]';
+  eq(await s.p.locator(`${c} [data-by-order]`).count(), 2); eq(await s.p.locator(`${c} [data-by-order="021O2"]`).count(), 0);
+  eq(await s.text(`${c} [data-by-order="021O1"] [data-by-owed]`), '₹400'); eq(await s.p.getAttribute(`${c} [data-by-order="021O1"] [data-by-status]`, 'data-by-status'), 'partPaid'); eq(await s.text(`${c} [data-by-order="021O3"] [data-by-owed]`), '₹300');
+  eq(await s.text(`${c} [data-by-net]`), '₹700'); eq(await T(s, 'tot-orders'), '₹700');
+});
+test('Returns and refunds: a returned order owes nothing; a part-returned unpaid order shows the reduced amount', async s => {
+  await s.demo(); const a = await soldOrder(s, '9000000931'); await retApi(s, a.order.id, { items: [{ pid: PA, qty: 1 }] }); const b = await soldOrder(s, '9000000932'); await retApi(s, b.order.id, { items: [{ pid: PA, qty: 3 }, { pid: b.p2.id, qty: 2 }] });
+  const f = await soldPaid(s, '9000000933'); await retApi(s, f.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: f.atta.paise, method: 'cash' } }); await byGo(s);
+  eq(await s.text(`[data-by-customer="9000000931"] [data-by-owed]`), rupee(a.order.total - a.atta.paise)); has(await s.text(`[data-by-customer="9000000931"]`), 'Returned'); eq(await s.p.locator('[data-by-customer="9000000932"]').count(), 0); eq(await s.p.locator('[data-by-customer="9000000933"]').count(), 0);
+  const g = await s.p.evaluate(() => window.H.ledger.data.customers.reduce((x, c) => x + Math.max(0, window.H.balanceOf(c)), 0)); eq(await T(s, 'all-collect'), rupee(g)); eq(await T(s, 'tot-collect'), rupee(g));
+});
+test('Older ledger entries: an earlier balance with no order is shown on its own row and never merged into orders', async s => {
+  await s.demo(); await byGo(s); const rows = await s.p.locator('[data-by-earlier]').count(); assert.ok(rows >= 3); eq(await s.p.locator('[data-by-customer] [data-by-order]').count(), 0);
+  const ex = await s.p.evaluate(() => window.H.ledger.data.customers.reduce((a, c) => a + Math.max(0, window.H.model.summary(c).earlier), 0)); eq(await T(s, 'tot-earlier'), '₹' + (ex / 100).toLocaleString('en-IN'));
+  eq(await T(s, 'all-collect'), await T(s, 'tot-collect'));
+});
+test('Search by name, phone and order number; sort by oldest, amount and name; status, age and date filters', async s => {
+  await fresh5d(s, [{ phone: '9100000031', name: 'Zed', orders: [100, 200], dates: ['2026-10-01', '2026-11-20'], paid: [50, 0] }, { phone: '9100000032', name: 'Amy', orders: [900], dates: ['2026-11-25'] }]); await byGo(s);
+  const names = async () => s.p.$$eval('[data-by-customer]', l => l.map(x => x.dataset.byCustomer));
+  assert.deepStrictEqual(await names(), ['9100000031', '9100000032']); await s.p.selectOption('#by-sort', 'high'); assert.deepStrictEqual(await names(), ['9100000032', '9100000031']); await s.p.selectOption('#by-sort', 'name'); assert.deepStrictEqual(await names(), ['9100000032', '9100000031']);
+  await s.p.selectOption('#by-sort', 'old'); await s.p.fill('#by-search', 'zed'); assert.deepStrictEqual(await names(), ['9100000031']); await s.p.fill('#by-search', '032O1'); assert.deepStrictEqual(await names(), ['9100000032']); await s.p.fill('#by-search', '9100000031'); eq((await names()).length, 1); await s.p.fill('#by-search', 'nobody'); has(await s.text('#by-empty'), 'No unpaid orders'); await s.p.fill('#by-search', '');
+  await s.p.selectOption('#by-status', 'partPaid'); assert.deepStrictEqual(await names(), ['9100000031']); eq(await s.p.locator('[data-by-order]').count(), 1); await s.p.selectOption('#by-status', 'all');
+  await s.p.selectOption('#by-age', '60'); assert.deepStrictEqual(await names(), ['9100000031']); eq(await s.p.locator('[data-by-order]').count(), 1); await s.p.selectOption('#by-age', '0');
+  await s.p.fill('#by-from', '2026-11-21'); await s.p.fill('#by-to', '2026-11-30'); assert.deepStrictEqual(await names(), ['9100000032']); await s.p.click('#by-clear'); await s.p.waitForSelector('#by-totals'); eq((await names()).length, 2);
+});
+test('CSV: row types, plain numbers, advance as a separate negative row, totals reconcile with the screen', async s => {
+  await fresh5d(s, RECON.concat([{ phone: '9100000004', name: '=EVIL()', orders: [300], paid: [100] }])); await byGo(s); const rows = await csvRows(s);
+  eq(rows[0].join('|'), 'Customer|Phone|Row type|Order|Order date|Ordered|Returned|Paid|Outstanding|Status|Net to collect');
+  const types = new Set(rows.slice(1).map(r => r[2])); for (const k of ['Order', 'Advance', 'Customer net to collect', 'Total dues listed', 'Total advances', 'Total to collect']) assert.ok(types.has(k), k);
+  const adv = rows.find(r => r[2] === 'Advance' && r[1] === '9100000001'); eq(adv[8], '-200.00'); eq(adv[9], 'Not applied to any order'); eq(rows.find(r => r[2] === 'Advance' && r[1] === '9100000003')[8], '-150.00');
+  const o = rows.find(r => r[2] === 'Order' && r[1] === '9100000001'); eq(o[5], '1000.00'); eq(o[8], '1000.00'); eq(o[9], 'Unpaid'); eq(rows.find(r => r[2] === 'Order' && r[1] === '9100000004')[9], 'Part Paid');
+  eq(rows.find(r => r[2] === 'Customer net to collect' && r[1] === '9100000003')[10], '0.00'); eq(rows.find(r => r[2] === 'Customer net to collect' && r[1] === '9100000001')[10], '800.00');
+  eq(rows.find(r => r[2] === 'Total to collect')[10], '1000.00'); /* 800 + 0 + 200 for the part-paid customer */ eq(await T(s, 'tot-collect'), '₹1,000');
+  const orderSum = rows.filter(r => r[2] === 'Order').reduce((a, r) => a + Number(r[8]), 0), earlier = rows.filter(r => r[2] === 'Earlier balance').reduce((a, r) => a + Number(r[8]), 0); eq(Number(rows.find(r => r[2] === 'Total dues listed')[8]), orderSum + earlier);
+  eq(Number(rows.find(r => r[2] === 'Total advances')[8]), rows.filter(r => r[2] === 'Advance').reduce((a, r) => a + Number(r[8]), 0));
+  assert.ok(rows.some(r => r[0] === "'=EVIL()"), 'text starting with = is protected'); assert.ok(!rows.some(r => /^'-?\d/.test(r[8])), 'negative numbers are not turned into text');
+});
+test('CSV follows the filters that are applied on screen, and its totals equal the screen totals', async s => {
+  await fresh5d(s, [{ phone: '9100000031', name: 'Zed', orders: [100, 200], dates: ['2026-10-01', '2026-11-20'], paid: [50, 0] }, { phone: '9100000032', name: 'Amy', orders: [900], dates: ['2026-11-25'], advance: 100 }]); await byGo(s);
+  await s.p.fill('#by-search', 'amy'); let rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 1); assert.ok(rows.every(r => r[0] !== 'Zed')); eq(rows.find(r => r[2] === 'Total to collect')[10], '800.00'); eq(await T(s, 'tot-collect'), '₹800');
+  await s.p.fill('#by-search', ''); await s.p.selectOption('#by-status', 'partPaid'); rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 1); eq(rows.find(r => r[2] === 'Total dues listed')[8], '50.00'); eq(await T(s, 'tot-orders'), '₹50');
+  await s.p.selectOption('#by-status', 'all'); rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 3);
+});
+test('CSV with no matching rows says there is nothing to download', async s => {
+  await fresh5d(s, RECON); await byGo(s); await s.p.fill('#by-search', 'nobody'); await s.p.click('#by-csv'); has(await s.text('#page-msg'), 'nothing to download');
+});
+test('By-order tab only reads: nothing in storage changes; customers cannot reach it', async s => {
+  await fresh5d(s, RECON); const before = await rawBoth(s); await byGo(s); await s.p.fill('#by-search', 'a'); await s.p.selectOption('#by-sort', 'name'); await s.p.selectOption('#by-age', '7'); await csvRows(s).catch(() => {}); assert.deepStrictEqual(await rawBoth(s), before);
+  await s.go('#/shop/payments'); await s.p.reload(); eq(await s.p.locator('#by-totals').count(), 0); eq(await s.p.locator('#pay-tab-orders').count(), 0);
+});
+test('By order in Hindi and Telugu: translated, no English left; Hindi and Telugu History and By order fit 375px and 320px', async s => {
+  await fresh5d(s, RECON.map(x => ({ ...x, name: 'Ramesh ' + x.phone.slice(-1) })).concat([{ phone: '9100000005', name: 'Suresh', orders: [250], paid: [50] }]));
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await byGo(s); const a = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      await s.p.click('#pay-tab-history'); await s.p.waitForSelector('#pay-sums'); const b = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      for (const r of [a, b]) { assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(By order|Still owed|Search|Order|Advance|Unpaid|Part Paid|Collected|Refunds|Customer|Method|Ordered|Paid|Earlier|Total|Clear|Oldest|Status|Older)\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('By order fits 375px and 320px in English, with filters and totals', async s => {
+  await fresh5d(s, RECON); for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await byGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
+  await s.p.setViewportSize({ width: 375, height: 800 });
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];
