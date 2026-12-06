@@ -22,7 +22,7 @@ function readRoute() {
 
 const NAV = {
   shop: [['#/shop', '', 'navHome'], ['#/shop/products', 'products', 'navProducts'], ['#/shop/cart', 'cart', 'navCart'], ['#/shop/orders', 'orders', 'orders']],
-  admin: [['#/admin', '', 'dashboard'], ['#/admin/orders', 'orders', 'orders'], ['#/admin/products', 'products', 'products'], ['#/admin/ledger', 'ledger', 'ledger'], ['#/admin/reports', 'reports', 'reports']]
+  admin: [['#/admin', '', 'dashboard'], ['#/admin/orders', 'orders', 'orders'], ['#/admin/products', 'products', 'products'], ['#/admin/ledger', 'ledger', 'ledger'], ['#/admin/payments', 'payments', 'payTitle'], ['#/admin/reports', 'reports', 'reports']]
 };
 
 function drawChrome() {

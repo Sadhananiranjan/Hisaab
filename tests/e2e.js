@@ -1911,6 +1911,121 @@ test('Return card and history fit at 375px and 320px in English', async s => {
   for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await openOrd(s, o.order.id); await bump(s, PA, 1); await s.p.check('#rt-refund');
     eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
 });
+group('Stage 5C: Payments screen');
+const payGo = async s => { await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('#pay-total'); await s.p.waitForSelector('#pay-list', { state: 'attached' }); };
+const histGo = async s => { await payGo(s); await s.p.click('#pay-tab-history'); await s.p.waitForSelector('#pay-sums'); };
+const payRows = s => s.p.$$eval('[data-pay-customer]', l => l.map(x => ({ phone: x.dataset.payCustomer, net: x.querySelector('[data-pay-net]').textContent })));
+const truth = s => s.p.evaluate(() => window.H.ledger.data.customers.map(c => ({ phone: c.phone, bal: window.H.balanceOf(c), s: window.H.model.summary(c), days: window.H.overdueInfo(c).days })));
+const rupee = p => '₹' + (p / 100).toLocaleString('en-IN');
+const addAdvance = (s, phone, rs) => s.p.evaluate(([p, v]) => { const db = window.H.ledger.copy(), c = db.customers.find(c => c.phone === p); window.H.model.addPayment(db, c, { to: 'advance', paise: v * 100, date: '2026-12-01', method: 'cash', note: 'x' }); window.H.ledger.commit(db); }, [phone, rs]);
+test('Payments tab exists for the shopkeeper; To collect lists exactly the customers who owe, with the ledger balance, highest first, and reconciles with the dashboard', async s => {
+  await s.demo(); await payGo(s); has(await s.text('#nav'), 'Payments');
+  const tr = (await truth(s)).filter(x => x.bal > 0).sort((a, b) => b.bal - a.bal), rows = await payRows(s);
+  eq(rows.length, tr.length); assert.deepStrictEqual(rows.map(r => r.phone), tr.map(x => x.phone)); assert.deepStrictEqual(rows.map(r => r.net), tr.map(x => rupee(x.bal)));
+  eq(await s.text('[data-pay-total]'), rupee(tr.reduce((a, x) => a + x.bal, 0)));
+  const dash = await s.p.evaluate(() => window.H.totalDue()); has(await s.text('[data-pay-dash]'), rupee(dash));
+  await s.go('#/admin'); has(await s.text('#stat-due'), rupee(dash));
+});
+test('Oldest dues sort follows the existing overdue calculation', async s => {
+  await s.demo(); await payGo(s); await s.p.click('[data-pay-sort="old"]'); const rows = await payRows(s), tr = await truth(s);
+  const days = rows.map(r => tr.find(x => x.phone === r.phone).days); assert.deepStrictEqual(days, [...days].sort((a, b) => b - a)); assert.ok(days[0] > days[days.length - 1]);
+  await s.p.click('[data-pay-sort="high"]'); const nets = (await payRows(s)).map(r => tr.find(x => x.phone === r.phone).bal); assert.deepStrictEqual(nets, [...nets].sort((a, b) => b - a));
+});
+test('Customer with dues AND advance: headline is dues minus advance, advance shown separately; paid-up and advance-only customers are not listed', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000901'); await addAdvance(s, o.phone, 100);
+  const o2 = await soldPaid(s, '9000000902'); const o3 = await soldOrder(s, '9000000903'); await addAdvance(s, o3.phone, 5000);
+  await payGo(s); const card = `[data-pay-customer="${o.phone}"]`; const k = (await truth(s)).find(x => x.phone === o.phone);
+  eq(await s.text(`${card} [data-pay-net]`), rupee(o.order.total - 10000)); eq(k.bal, o.order.total - 10000); has(await s.text(`${card} [data-pay-split]`), rupee(o.order.total)); has(await s.text(`${card} [data-pay-split]`), '₹100');
+  eq(await s.p.locator(`[data-pay-customer="${o2.phone}"]`).count(), 0); const c3 = (await truth(s)).find(x => x.phone === o3.phone); assert.ok(c3.bal < 0); eq(await s.p.locator(`[data-pay-customer="${o3.phone}"]`).count(), 0);
+  has(await s.text('[data-pay-ahead]'), rupee(-c3.bal));
+  const sumPos = (await truth(s)).filter(x => x.bal > 0).reduce((a, x) => a + x.bal, 0), neg = (await truth(s)).filter(x => x.bal < 0).reduce((a, x) => a - x.bal, 0);
+  eq(await s.text('[data-pay-total]'), rupee(sumPos)); eq(sumPos - neg, await s.p.evaluate(() => window.H.totalDue()));
+});
+test('Expanding a customer shows each outstanding order, the earlier balance and the advance; the parts add up to the headline', async s => {
+  await s.demo(); const a = await soldOrder(s, '9000000904'); const b = await soldOrder(s, '9000000904'); await addAdvance(s, '9000000904', 50);
+  await payGo(s); const card = `[data-pay-customer="9000000904"]`; assert.ok(!(await s.p.isVisible(`[data-pay-detail="9000000904"]`)));
+  await s.p.click(`[data-pay-toggle="9000000904"]`); assert.ok(await s.p.isVisible(`[data-pay-detail="9000000904"]`));
+  const sm = (await truth(s)).find(x => x.phone === '9000000904').s; eq(await s.p.locator(`${card} [data-pay-order]`).count(), 2);
+  for (const o of sm.orders) eq(await s.text(`${card} [data-pay-order="${o.id}"] strong`), rupee(o.outstanding));
+  has(await s.text(`${card} [data-pay-advance]`), '₹50'); const parts = (await s.p.$$eval(`${card} [data-pay-order] strong`, l => l.map(x => x.textContent))).length; eq(parts, 2);
+  eq(sm.dues - sm.advance, a.order.total + b.order.total - 5000); await s.p.click(`[data-pay-toggle="9000000904"]`); assert.ok(!(await s.p.isVisible(`[data-pay-detail="9000000904"]`)));
+});
+test('Part payment: the order still shows only what is left; last payment date is the newest real payment', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000905', { received: '100', via: 'cash' }); await payGo(s); const card = `[data-pay-customer="9000000905"]`;
+  eq(await s.text(`${card} [data-pay-net]`), rupee(o.order.total - 10000)); await s.p.click(`[data-pay-toggle="9000000905"]`); eq(await s.text(`${card} [data-pay-order] strong`), rupee(o.order.total - 10000));
+  eq(await s.p.getAttribute(`${card} [data-pay-last]`, 'data-pay-last'), await s.p.evaluate(() => window.H.today()));
+  const q = await soldOrder(s, '9000000906'); await payGo(s); eq(await s.p.getAttribute(`[data-pay-customer="9000000906"] [data-pay-last]`, 'data-pay-last'), ''); has(await s.text('[data-pay-customer="9000000906"]'), 'No payment received yet');
+});
+test('Returns and refunds do not count as a payment date and the owed amount follows the ledger', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000907'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] }); await payGo(s); const card = `[data-pay-customer="9000000907"]`;
+  eq(await s.text(`${card} [data-pay-net]`), rupee(o.order.total - o.atta.paise)); eq(await s.p.getAttribute(`${card} [data-pay-last]`, 'data-pay-last'), '');
+  const f = await soldPaid(s, '9000000908'); await retApi(s, f.order.id, { items: [{ pid: PA, qty: 3 }, { pid: f.p2.id, qty: 2 }], refund: { paise: f.order.total, method: 'cash' } }); await payGo(s); eq(await s.p.locator('[data-pay-customer="9000000908"]').count(), 0);
+});
+test('Search by name, by phone and by part of a phone number; nothing matching says so; sort choice stays', async s => {
+  await s.demo(); await payGo(s); const total = (await payRows(s)).length; assert.ok(total >= 3);
+  await s.p.fill('#pay-search', 'imran'); eq((await payRows(s)).map(r => r.phone).join(), '9000000103'); await s.p.fill('#pay-search', '9000000105'); eq((await payRows(s)).length, 1); await s.p.fill('#pay-search', '00102'); eq((await payRows(s)).map(r => r.phone).join(), '9000000102');
+  await s.p.fill('#pay-search', 'zzzz'); eq((await payRows(s)).length, 0); has(await s.text('#pay-empty'), 'Nothing matches'); await s.p.fill('#pay-search', ''); eq((await payRows(s)).length, total);
+});
+test('Everyone paid up: friendly empty message, total zero', async s => {
+  await s.demo(); await s.p.evaluate(() => { const db = window.H.ledger.copy(); db.customers = db.customers.filter(c => window.H.balanceOf(c) <= 0); window.H.ledger.commit(db); }); await payGo(s);
+  has(await s.text('#pay-empty'), 'No customer owes anything'); eq(await s.text('[data-pay-total]'), '₹0');
+});
+test('Open ledger goes to that customer in the existing ledger, whose balance matches the Payments screen', async s => {
+  await s.demo(); await payGo(s); const row = (await payRows(s))[0]; await s.p.click(`[data-pay-toggle="${row.phone}"]`); await s.p.click(`[data-pay-ledger="${row.phone}"]`);
+  await s.p.waitForSelector('#cust-head'); has(await s.text('#cust-head'), row.phone); has(await s.text('#cust-head [data-balance]'), row.net);
+});
+const mixed = async s => { await s.demo(); const o = await soldPaid(s, '9000000911'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: o.atta.paise, method: 'upi' } });
+  const q = await soldOrder(s, '9000000912', { received: '50', via: 'upi', confirmUpi: true }); await retApi(s, q.order.id, { items: [{ pid: PA, qty: 1 }] }); return { o, q }; };
+test('History shows payments, refunds and returns, newest first, clearly labelled', async s => {
+  await mixed(s); await histGo(s); const kinds = await s.p.$$eval('[data-pay-row]', l => l.map(x => x.dataset.payRow)); for (const k of ['payment', 'refund', 'return']) assert.ok(kinds.includes(k), k);
+  const dates = await s.p.evaluate(() => { const out = []; for (const c of window.H.ledger.data.customers) for (const e of c.entries) { const k = window.H.model.read(e).kind; if (['payment', 'refund', 'return'].includes(k)) out.push(e.date); } return out.sort().reverse(); });
+  eq(kinds.length, dates.length); const seen = await s.p.$$eval('[data-pay-row] .muted', l => l.map(x => x.textContent.split(' · ')[0])); const parsed = seen.map(d => Date.parse(d + ' UTC')); assert.deepStrictEqual(parsed, [...parsed].sort((a, b) => b - a));
+  const labels = await s.p.$$eval('[data-pay-kind]', l => [...new Set(l.map(x => x.textContent))]); eq(labels.length, 3);
+});
+test('History totals: Collected counts only payments; refunds and returns are shown apart and never added in', async s => {
+  await mixed(s); await histGo(s); const t = await s.p.evaluate(() => { const o = { payment: 0, refund: 0, return: 0 }; for (const c of window.H.ledger.data.customers) for (const e of c.entries) { const k = window.H.model.read(e).kind; if (k in o) o[k] += e.paise; } return o; });
+  eq(await s.text('[data-sum-payment]'), rupee(t.payment)); eq(await s.text('[data-sum-refund]'), rupee(t.refund)); eq(await s.text('[data-sum-return]'), rupee(t.return)); assert.ok(t.refund > 0 && t.return > 0);
+  has(await s.text('#pay-sums'), 'not counted as collections');
+});
+test('History filters: customer, type, method and date range, and Clear', async s => {
+  const { o } = await mixed(s); await histGo(s); const all = await s.p.locator('[data-pay-row]').count();
+  await s.p.selectOption('#pay-f-customer', o.phone); assert.ok((await s.p.$$eval('[data-pay-row]', l => l.every(x => x.dataset.payPhone === '9000000911'))));
+  await s.p.selectOption('#pay-f-kind', 'refunds'); assert.ok((await s.p.$$eval('[data-pay-row]', l => l.length > 0 && l.every(x => x.dataset.payRow === 'refund')))); await s.p.click('#pay-f-clear'); eq(await s.p.locator('[data-pay-row]').count(), all);
+  await s.p.selectOption('#pay-f-method', 'upi'); assert.ok((await s.p.$$eval('[data-pay-row]', l => l.length > 0 && l.every(x => /UPI/.test(x.textContent))))); await s.p.click('#pay-f-clear');
+  await s.p.fill('#pay-f-from', '2099-01-01'); eq(await s.p.locator('[data-pay-row]').count(), 0); has(await s.text('#pay-hist-empty'), 'Nothing matches'); await s.p.fill('#pay-f-from', ''); await s.p.fill('#pay-f-to', '2000-01-01'); eq(await s.p.locator('[data-pay-row]').count(), 0);
+  await s.p.fill('#pay-f-to', ''); const day = await s.p.evaluate(() => { const l = [...document.querySelectorAll('[data-pay-row] .muted')]; return l[l.length - 1].textContent.split(' · ')[0]; }); const iso = await s.p.evaluate(d => { const x = new Date(d + ' UTC'); return x.toISOString().slice(0, 10); }, day);
+  await s.p.fill('#pay-f-from', iso); await s.p.fill('#pay-f-to', iso); assert.ok((await s.p.$$eval('[data-pay-row] .muted', (l, d) => l.length > 0 && l.every(x => x.textContent.startsWith(d)), day)));
+});
+test('Long history is shown in pages with a Show more button', async s => {
+  await s.demo(); await s.p.evaluate(() => { const db = window.H.ledger.copy(), c = db.customers[0]; for (let i = 0; i < 45; i++) window.H.model.addPayment(db, c, { to: 'advance', paise: 100, date: '2026-11-' + String(1 + (i % 28)).padStart(2, '0'), method: 'cash', note: 'n' + i, id: 'bulk-' + i }); window.H.ledger.commit(db); });
+  await histGo(s); eq(await s.p.locator('[data-pay-row]').count(), 40); assert.ok(await s.p.isVisible('#pay-more')); await s.p.click('#pay-more'); assert.ok((await s.p.locator('[data-pay-row]').count()) > 40);
+});
+test('The Payments screen only reads: browsing, searching and filtering change nothing in storage', async s => {
+  await mixed(s); const before = await rawBoth(s); await payGo(s); await s.p.fill('#pay-search', 'a'); await s.p.click('[data-pay-sort="old"]'); const r = (await payRows(s))[0]; if (r) await s.p.click(`[data-pay-toggle="${r.phone}"]`);
+  await s.p.click('#pay-tab-history'); await s.p.selectOption('#pay-f-kind', 'payments'); await s.p.fill('#pay-f-from', '2026-01-01'); assert.deepStrictEqual(await rawBoth(s), before);
+});
+test('Customer privacy: customers cannot reach the Payments screen, and no customer page shows payment or ledger data', async s => {
+  await mixed(s); await s.go('#/shop/payments'); await s.p.reload(); eq(await s.p.locator('#pay-total').count(), 0); eq(await s.p.locator('#nav a', { hasText: 'Payments' }).count(), 0);
+  for (const h of ['#/shop', '#/shop/orders', '#/shop/products']) { await s.go(h); const tx = await s.text('#page'); assert.ok(!/To collect|Collected|Refunds paid out/.test(tx), h); eq(await s.p.locator('#nav a', { hasText: 'Payments' }).count(), 0); }
+});
+test('Delivered order note now points to Return items', async s => {
+  await s.demo(); const o = await soldOrder(s, '9000000913'); await s.go('#/admin/orders/' + o.order.id); const tx = await s.text('[data-no-cancel]'); has(tx, 'Return items'); assert.ok(!/handled in the customer ledger/.test(tx));
+  for (const l of ['hi', 'te']) { await s.p.evaluate(x => localStorage.setItem('hisaab.lang', x), l); await s.p.reload(); await s.p.waitForSelector('[data-no-cancel]'); assert.ok(!/Return items/.test(await s.text('[data-no-cancel]'))); }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en'));
+});
+test('Payments screen in Hindi and Telugu: translated, no English left, fits 375px and 320px (both tabs)', async s => {
+  await mixed(s); await s.p.evaluate(() => { const db = window.H.ledger.copy(); window.H.model.addPayment(db, db.customers.find(c => c.phone === '9000000912'), { to: 'advance', paise: 100, date: '2026-12-01', method: 'cash', note: 'z' }); window.H.ledger.commit(db); });
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await payGo(s); await s.p.click('[data-pay-toggle="9000000912"]'); const a = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      await s.p.click('#pay-tab-history'); await s.p.waitForSelector('#pay-sums'); const b = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      for (const r of [a, b]) { assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(Payments|To collect|History|Collected|Refunds|Returns|Search|Customer|Method|Clear|Show orders|Order|Advance|Dues|Highest|Oldest|Last payment)\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('Payments screen fits 375px and 320px in English', async s => {
+  await mixed(s); for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await payGo(s); const r = (await payRows(s))[0]; await s.p.click(`[data-pay-toggle="${r.phone}"]`); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true);
+    await s.p.click('#pay-tab-history'); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
+  await s.p.setViewportSize({ width: 375, height: 800 });
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];
