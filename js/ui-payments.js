@@ -5,7 +5,7 @@
 const { el, t, money } = H;
 const M = H.model;
 const PAGE = 40;
-const ps = { tab: 'collect', sort: 'high', q: '', open: new Set(), customer: '', kind: 'all', method: '', from: '', to: '', shown: PAGE, bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0 };
+const ps = { tab: 'collect', sort: 'high', q: '', open: new Set(), customer: '', kind: 'all', method: '', from: '', to: '', shown: PAGE, bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0, bshown: PAGE };
 
 /* ---------- To collect ---------- */
 const lastPayment = c => c.entries.filter(e => M.read(e).kind === 'payment').reduce((d, e) => (e.date > d ? e.date : d), '');
@@ -167,29 +167,31 @@ function groupCard(g) {
 }
 function fillByOrder() {
   const gs = dueGroups(), tot = sumsOf(gs), all = globalTotals();
-  H.$('by-list').replaceChildren(...gs.map(groupCard));
+  H.$('by-list').replaceChildren(...gs.slice(0, ps.bshown).map(groupCard));
   H.$('by-empty').textContent = gs.length ? '' : t('byNone');
+  H.$('by-more').hidden = gs.length <= ps.bshown; H.$('by-more').textContent = t('payMore', { n: gs.length - ps.bshown });
   const row = (k, v, a) => el('p', { class: 'total-row' }, el('span', {}, k), el('strong', { [a]: '' }, v));
   H.$('by-totals').replaceChildren(row(t('byTotOrders'), money(tot.orders), 'data-by-tot-orders'), row(t('byTotEarlier'), money(tot.earlier), 'data-by-tot-earlier'),
     row(t('byTotAdvance'), money(tot.advance), 'data-by-tot-advance'), row(t('byTotCollect'), money(tot.collect), 'data-by-tot-collect'), el('p', { class: 'muted' }, t('byTotNote')),
     el('hr', {}), row(t('byAllCollect'), money(all.collect), 'data-by-all-collect'), row(t('byAllAhead'), money(all.ahead), 'data-by-all-ahead'), row(t('payDash'), money(all.dash), 'data-by-all-dash'));
 }
 function byOrderView() {
-  const redo = fillByOrder;
+  const redo = () => { ps.bshown = PAGE; fillByOrder(); }; /* any new search or filter starts again at the first page */
   const search = el('input', { id: 'by-search', type: 'search', autocomplete: 'off', placeholder: t('byPlaceholder'), 'aria-label': t('byPlaceholder') }); search.value = ps.bq;
   search.addEventListener('input', () => { ps.bq = search.value; redo(); });
   const sel = (id, label, opts, key, num) => { const n = el('select', { id }, opts.map(([v, k]) => el('option', { value: String(v) }, t(k)))); n.value = String(ps[key]);
     n.addEventListener('change', () => { ps[key] = num ? Number(n.value) : n.value; redo(); }); return el('div', {}, el('label', { for: id }, label), n); };
   const from = el('input', { id: 'by-from', type: 'date' }), to = el('input', { id: 'by-to', type: 'date' }); from.value = ps.bfrom; to.value = ps.bto;
   from.addEventListener('input', () => { ps.bfrom = from.value; redo(); }); to.addEventListener('input', () => { ps.bto = to.value; redo(); });
-  const clear = el('button', { type: 'button', class: 'ghost', id: 'by-clear', onclick: () => { Object.assign(ps, { bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0 }); H.render(); } }, t('payClear'));
+  const clear = el('button', { type: 'button', class: 'ghost', id: 'by-clear', onclick: () => { Object.assign(ps, { bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0, bshown: PAGE }); H.render(); } }, t('payClear'));
   const csv = el('button', { type: 'button', id: 'by-csv', onclick: () => { const gs = dueGroups(); if (!gs.length) return H.say('page-msg', t('nothingToExport'), true); H.downloadCsv('hisaab-dues-by-order', byOrderCsv(gs)); H.say('page-msg', t('downloaded'), false); } }, t('csv'));
   return [search, el('div', { class: 'card pay-filters' },
     sel('by-sort', t('paySort'), [['old', 'byOldest'], ['high', 'paySortHigh'], ['name', 'byName']], 'bsort'),
     sel('by-status', t('byStatusF'), [['all', 'payTypeAll'], ['unpaid', 'st_unpaid'], ['partPaid', 'st_partPaid']], 'bstatus'),
     sel('by-age', t('byAge'), [[0, 'byAnyAge'], [7, 'byOlder7'], [30, 'byOlder30'], [60, 'byOlder60']], 'bage', true),
     el('div', {}, el('label', { for: 'by-from' }, t('byOrderFrom')), from), el('div', {}, el('label', { for: 'by-to' }, t('byOrderTo')), to), clear),
-    el('div', { class: 'card', id: 'by-totals' }), csv, el('ul', { class: 'plain', id: 'by-list' }), el('p', { class: 'muted', id: 'by-empty' })];
+    el('div', { class: 'card', id: 'by-totals' }), csv, el('ul', { class: 'plain', id: 'by-list' }), el('p', { class: 'muted', id: 'by-empty' }),
+    el('button', { type: 'button', class: 'ghost', id: 'by-more', onclick: () => { ps.bshown += PAGE; fillByOrder(); } })];
 }
 H.byOrderCsvRows = () => byOrderCsv(dueGroups());
 

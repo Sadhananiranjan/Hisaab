@@ -2127,6 +2127,27 @@ test('By order fits 375px and 320px in English, with filters and totals', async 
   await fresh5d(s, RECON); for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await byGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
   await s.p.setViewportSize({ width: 375, height: 800 });
 });
+test('Paging: By order shows 40 customers at a time with Show more; totals and CSV always cover every matching row, not just the visible page', async s => {
+  const many = []; for (let i = 0; i < 95; i++) many.push({ phone: '92000' + String(10000 + i), name: (i < 50 ? 'Pageant ' : 'Other ') + i, orders: [100 + i], dates: ['2026-11-10'] });
+  await fresh5d(s, many); await byGo(s); const shown = () => s.p.locator('[data-by-customer]').count(); const total = many.reduce((a, x) => a + x.orders[0], 0);
+  eq(await shown(), 40); assert.ok(await s.p.isVisible('#by-more')); has(await s.text('#by-more'), '55 left');
+  eq(await T(s, 'tot-orders'), '₹' + total.toLocaleString('en-IN')); eq(await T(s, 'all-collect'), '₹' + total.toLocaleString('en-IN')); /* totals cover all 95, not the 40 on screen */
+  await s.p.click('#by-more'); eq(await shown(), 80); await s.p.click('#by-more'); eq(await shown(), 95); assert.ok(!(await s.p.isVisible('#by-more'))); eq(await T(s, 'tot-orders'), '₹' + total.toLocaleString('en-IN'));
+  let rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 95); eq(rows.find(r => r[2] === 'Total dues listed')[8], total.toFixed(2)); eq(rows.find(r => r[2] === 'Total to collect')[10], total.toFixed(2));
+  /* back to the first page: CSV still has everything */
+  await byGo(s); eq(await shown(), 40); rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 95);
+  /* a filter matching 50: 40 on screen, CSV has 50, and a new filter starts again at the first page */
+  await s.p.fill('#by-search', 'pageant'); eq(await shown(), 40); has(await s.text('#by-more'), '10 left'); rows = await csvRows(s); eq(rows.filter(r => r[2] === 'Order').length, 50); assert.ok(rows.every(r => !/^Other/.test(r[0])));
+  const sub = many.filter(x => x.name.startsWith('Pageant')).reduce((a, x) => a + x.orders[0], 0); eq(await T(s, 'tot-orders'), '₹' + sub.toLocaleString('en-IN')); eq(rows.find(r => r[2] === 'Total dues listed')[8], sub.toFixed(2));
+  await s.p.click('#by-more'); eq(await shown(), 50); await s.p.fill('#by-search', 'pageant 1'); assert.ok((await shown()) <= 40); await s.p.fill('#by-search', 'Other'); eq(await shown(), 40); eq((await csvRows(s)).filter(r => r[2] === 'Order').length, 45);
+  await s.p.fill('#by-search', 'pageant 3'); eq(await s.p.isVisible('#by-more'), false);
+});
+test('Paging does not change who is counted: the dashboard card and Payments tab still agree with By order', async s => {
+  const many = []; for (let i = 0; i < 60; i++) many.push({ phone: '92100' + String(10000 + i), name: 'Bulk ' + i, orders: [10], advance: i % 3 === 0 ? 4 : 0 }); many.push({ phone: '9210099999', name: 'Ahead', advance: 70 });
+  await fresh5d(s, many); await byGo(s); const all = await T(s, 'all-collect'), dash = await T(s, 'all-dash'); const truth = await s.p.evaluate(() => ({ c: window.H.ledger.data.customers.reduce((a, c) => a + Math.max(0, window.H.balanceOf(c)), 0), d: window.H.totalDue() }));
+  eq(all, '₹' + (truth.c / 100).toLocaleString('en-IN')); eq(dash, '₹' + (truth.d / 100).toLocaleString('en-IN')); eq(await T(s, 'tot-collect'), all);
+  await s.p.click('#pay-tab-collect'); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), all); await s.go('#/admin'); has(await s.text('#stat-due'), dash);
+});
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {
   await prepare(s, lang); const problems = [];
