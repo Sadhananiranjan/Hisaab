@@ -262,3 +262,7 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 .by-order { border-top:1px solid var(--edge); padding-top:8px; margin-top:8px; }
 .by-order .total-row { margin:4px 0; }
 .pay-card .right { text-align:right; }
+/* Stage 5E: dashboard cards */
+.stat small { font-size:.8rem; }
+.money-row { border-top:1px solid var(--line); padding-top:6px; margin-top:6px; }
+.money-row p { margin:2px 0; }

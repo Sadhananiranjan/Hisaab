@@ -13,6 +13,26 @@ function attempt(change, done) {
 const stat = (id, label, value, sub, link) => el(link ? 'a' : 'div', { class: 'stat', href: link },
   el('span', { class: 'muted' }, label), el('strong', { id }, value), sub ? el('span', { class: 'muted' }, sub) : null);
 
+/* "To collect" is the main figure. Advances are shown beside it, never set against someone else's dues. */
+function dueCard() {
+  const g = H.collectTotals(), sub = [t('payCustomers', { n: g.owing })];
+  const lines = g.ahead > 0 ? [el('span', { class: 'muted', id: 'stat-ahead' }, t('dashAhead', { amt: money(g.ahead) })), el('small', { class: 'muted', id: 'stat-net' }, t('dashNet', { amt: money(g.net) }))] : [];
+  return el('a', { class: 'stat', href: '#/admin/payments' }, el('span', { class: 'muted' }, t('toCollect')), el('strong', { id: 'stat-due' }, money(g.collect)), el('span', { class: 'muted' }, sub[0]), ...lines);
+}
+/* Money in and out for a date window, from the real ledger entries only. */
+function moneyWindow(from, to) {
+  const out = { payment: 0, refund: 0, return: 0 };
+  for (const c of H.ledger.data.customers) for (const e of c.entries) { const k = H.model.read(e).kind; if (k in out && e.date >= from && e.date <= to) out[k] += e.paise; }
+  return out;
+}
+function moneyCard() {
+  const now = H.today(), rows = [['today', 'winToday', now], ['week', 'win7', H.addDays(now, -6)], ['month', 'winMonth', now.slice(0, 7) + '-01']];
+  return el('section', { class: 'card', id: 'money-card' }, el('h2', {}, t('collTitle')),
+    ...rows.map(([k, label, from]) => { const m = moneyWindow(from, now);
+      return el('div', { class: 'money-row', 'data-money': k }, el('p', { class: 'total-row' }, el('strong', {}, t(label)), el('strong', { 'data-money-collected': k }, money(m.payment))),
+        el('p', { class: 'muted', 'data-money-out': k }, t('mOut', { r: money(m.refund), g: money(m.return) }))); }),
+    el('p', { class: 'muted' }, t('mNote')));
+}
 function dashboard() {
   const s = H.shopBox.data, done = H.delivered(), now = H.today();
   const todays = done.filter(o => o.deliveredOn === now);
@@ -30,9 +50,10 @@ function dashboard() {
       stat('stat-today', t('salesToday'), money(H.sum(todays)), t('nOrders', { n: todays.length }), '#/admin/reports'),
       stat('stat-sales', t('salesAll'), money(H.sum(done)), t('nOrders', { n: done.length }), '#/admin/reports'),
       stat('stat-open', t('openOrders'), String(open.length), t('allOrdersN', { n: s.orders.length }), '#/admin/orders'),
-      stat('stat-due', t('total'), money(H.totalDue()), t('nCustomers', { n: H.ledger.data.customers.length }), '#/admin/ledger'),
+      dueCard(),
       stat('stat-products', t('inventory'), t('nProducts', { n: s.products.length }), t('stockValue', { n: units, amt: money(value) }), '#/admin/products'),
       stat('stat-low', t('lowStock'), String(low.length), t('outCount', { n: low.filter(p => p.stock === 0).length }), '#/admin/products')),
+    moneyCard(),
     el('section', { class: 'card' }, el('h2', {}, t('last7')),
       sales.some(Boolean) ? el('ul', { class: 'bars' }, days.map((d, i) => el('li', {},
         el('span', {}, H.niceDate(d).replace(/,? \d{4}$/, '')), el('span', { class: 'bar' }, el('i', { style: `width:${Math.round(sales[i] / peak * 100)}%` })),

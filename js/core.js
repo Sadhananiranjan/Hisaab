@@ -149,6 +149,14 @@ H.ledger = makeBox(KEY, H.blankLedger, H.normaliseLedger);
 /* ---------- balances ---------- */
 H.balanceOf = c => c.entries.reduce((s, e) => s + (e.type === 'credit' ? e.paise : -e.paise), 0);
 H.totalDue = (db = H.ledger.data) => db.customers.reduce((s, c) => s + H.balanceOf(c), 0);
+/* The three figures shown on the dashboard, the Ledger page and the Payments screens. Read-only: each customer's own
+   balance decides, so one customer's advance is never set against another customer's dues.
+   collect = what customers owe (a customer who is ahead counts zero), ahead = advance held beyond a customer's own dues,
+   net = collect - ahead, which is exactly totalDue(). */
+H.collectTotals = (db = H.ledger.data) => {
+  const bal = db.customers.map(H.balanceOf), collect = bal.reduce((a, b) => a + Math.max(0, b), 0), ahead = bal.reduce((a, b) => a + Math.max(0, -b), 0);
+  return { collect, ahead, net: collect - ahead, owing: bal.filter(b => b > 0).length };
+};
 
 /* How long the current debt has gone without a payment. The count restarts
    whenever the customer has cleared the balance. */

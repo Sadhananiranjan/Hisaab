@@ -145,9 +145,9 @@ test('Balance and total stay correct after add, edit, cancel and two-tap delete'
   await s.p.click(`[data-delete="${id}"]`); eq(await bal(s), '₹700');
   await s.p.click(`[data-delete="${id}"]`); eq(await bal(s), '₹670'); eq(await s.text('#total-outstanding'), '₹11,820');
 });
-test('An advance shows as negative and the total says it is net of advances', async s => {
+test('An advance shows as negative on the customer; the Ledger page shows To collect, the advance held beyond dues and the net (Stage 5E wording; was a single net total)', async s => {
   await s.demo(); await s.go('#c/9000000106'); await s.entry('payment', '100', '2026-12-01');
-  eq(await bal(s), '-₹100'); eq(await s.text('#total-outstanding'), '₹11,720'); has(await s.text('#advance-note'), '₹100');
+  eq(await bal(s), '-₹100'); eq(await s.text('#total-outstanding'), '₹11,820'); has(await s.text('#advance-note'), 'Advances held beyond dues: ₹100'); has(await s.text('#net-note'), 'Net after all advances: ₹11,720');
 });
 test('An entry deleted in another tab is not brought back by an open edit', async s => {
   await s.demo(); await s.go('#c/9000000101'); const other = await s.ctx.newPage();
@@ -2049,7 +2049,7 @@ test('Reconciliation rule: ₹1,000 dues + ₹200 advance, ₹0 dues + ₹500 ad
   eq(await s.text('[data-by-customer="9100000001"] [data-by-net]'), '₹800'); eq(await s.text('[data-by-customer="9100000003"] [data-by-net]'), '₹0'); eq(await s.p.locator('[data-by-customer="9100000002"]').count(), 0);
   /* same total as the To collect tab */
   await s.p.click('#pay-tab-collect'); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), '₹800');
-  await s.go('#/admin'); has(await s.text('#stat-due'), '₹250');
+  await s.go('#/admin'); has(await s.text('#stat-due'), '₹800'); has(await s.text('#stat-net'), '₹250'); /* Stage 5E: main card is To collect; the old net total is the smaller line */
 });
 test('Advance is never applied to an order: the order stays unpaid and still owed, the advance is a separate line', async s => {
   await fresh5d(s, RECON); await byGo(s); const c = '[data-by-customer="9100000003"]';
@@ -2146,7 +2146,76 @@ test('Paging does not change who is counted: the dashboard card and Payments tab
   const many = []; for (let i = 0; i < 60; i++) many.push({ phone: '92100' + String(10000 + i), name: 'Bulk ' + i, orders: [10], advance: i % 3 === 0 ? 4 : 0 }); many.push({ phone: '9210099999', name: 'Ahead', advance: 70 });
   await fresh5d(s, many); await byGo(s); const all = await T(s, 'all-collect'), dash = await T(s, 'all-dash'); const truth = await s.p.evaluate(() => ({ c: window.H.ledger.data.customers.reduce((a, c) => a + Math.max(0, window.H.balanceOf(c)), 0), d: window.H.totalDue() }));
   eq(all, '₹' + (truth.c / 100).toLocaleString('en-IN')); eq(dash, '₹' + (truth.d / 100).toLocaleString('en-IN')); eq(await T(s, 'tot-collect'), all);
-  await s.p.click('#pay-tab-collect'); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), all); await s.go('#/admin'); has(await s.text('#stat-due'), dash);
+  await s.p.click('#pay-tab-collect'); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), all); await s.go('#/admin'); has(await s.text('#stat-due'), all); has(await s.text('#stat-net'), dash);
+});
+group('Stage 5E: Dashboard cards and consistent figures');
+const dashGo = async s => { await s.go('#/admin'); await s.p.reload(); await s.p.waitForSelector('#stat-due'); };
+const ledgerGo = async s => { await s.go('#/admin/ledger'); await s.p.reload(); await s.p.waitForSelector('#total-outstanding'); };
+const ABC = [{ phone: '9300000001', name: 'A One', orders: [1000], advance: 200 }, { phone: '9300000002', name: 'B Two', advance: 500 }, { phone: '9300000003', name: 'C Three', orders: [100], advance: 150 }];
+test('Dashboard main card is To collect: A ₹1,000 dues + ₹200 advance, B ₹0 + ₹500, C ₹100 + ₹150 → ₹800, advances held beyond dues ₹550, net ₹250', async s => {
+  await fresh5d(s, ABC); await dashGo(s);
+  eq(await s.text('#stat-due'), '₹800'); has(await s.text('.stat:has(#stat-due)'), 'To collect'); has(await s.text('#stat-ahead'), 'Advances held beyond dues'); has(await s.text('#stat-ahead'), '₹550'); has(await s.text('#stat-net'), 'Net after all advances'); has(await s.text('#stat-net'), '₹250');
+  has(await s.text('.stat:has(#stat-due)'), '1 customer(s) owe money');
+  /* gross dues 1,100 and total advances 850, from the ledger itself */
+  const k = await s.p.evaluate(() => { const H = window.H; let dues = 0, adv = 0; for (const c of H.ledger.data.customers) { const m = H.model.summary(c); dues += m.dues; adv += m.advance; } return { dues, adv, collect: H.collectTotals().collect, ahead: H.collectTotals().ahead, net: H.totalDue() }; });
+  eq(k.dues, 110000); eq(k.adv, 85000); eq(k.collect, 80000); eq(k.ahead, 55000); eq(k.net, 25000); eq(k.collect - k.ahead, k.net);
+});
+test('Ledger page shows the same three figures with the same labels', async s => {
+  await fresh5d(s, ABC); await ledgerGo(s); eq(await s.text('#total-outstanding'), '₹800'); has(await s.text('.total-card'), 'To collect'); has(await s.text('#advance-note'), 'Advances held beyond dues: ₹550'); has(await s.text('#net-note'), 'Net after all advances: ₹250');
+  assert.ok(!/after subtracting customer advances/.test(await s.text('.total-card')));
+});
+test('Dashboard, Ledger page, Payments (To collect) and By order show the same To collect and the same advance and net figures', async s => {
+  await fresh5d(s, ABC); await dashGo(s); const d = await s.text('#stat-due'); await ledgerGo(s); eq(await s.text('#total-outstanding'), d);
+  await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), d); has(await s.text('[data-pay-ahead]'), '₹550'); has(await s.text('[data-pay-dash]'), '₹250');
+  await s.p.click('#pay-tab-orders'); await s.p.waitForSelector('#by-totals'); eq(await s.text('[data-by-all-collect]'), d); eq(await s.text('[data-by-all-ahead]'), '₹550'); eq(await s.text('[data-by-all-dash]'), '₹250'); eq(await s.text('[data-by-tot-collect]'), d);
+});
+test('No advances anywhere: only To collect and the customer count show, and it equals the ledger total', async s => {
+  await fresh5d(s, [{ phone: '9300000011', name: 'Solo', orders: [450] }]); await dashGo(s); eq(await s.text('#stat-due'), '₹450'); eq(await s.p.locator('#stat-ahead').count(), 0); eq(await s.p.locator('#stat-net').count(), 0);
+  await ledgerGo(s); eq(await s.text('#total-outstanding'), '₹450'); eq(await s.text('#advance-note'), ''); eq(await s.text('#net-note'), '');
+});
+test('Advances are never set against another customer: paying one customer ahead does not lower anyone else\'s To collect', async s => {
+  await fresh5d(s, [{ phone: '9300000021', name: 'Owes', orders: [300] }]); await dashGo(s); eq(await s.text('#stat-due'), '₹300');
+  await build(s, [{ phone: '9300000022', name: 'Ahead', advance: 1000 }]); await dashGo(s); eq(await s.text('#stat-due'), '₹300'); has(await s.text('#stat-ahead'), '₹1,000'); has(await s.text('#stat-net'), '-₹700');
+});
+test('Returns and refunds change To collect only through the ledger balance, and refunds/returns are never counted as collected', async s => {
+  await s.demo(); const o = await soldOrder(s, '9300000031'); const f = await soldPaid(s, '9300000032'); await retApi(s, f.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: f.atta.paise, method: 'cash' } }); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] });
+  await dashGo(s); const g = await s.p.evaluate(() => window.H.collectTotals()); has(await s.text('#stat-due'), rupee(g.collect)); const m = await s.p.evaluate(() => { const o = { payment: 0, refund: 0, return: 0 }; for (const c of window.H.ledger.data.customers) for (const e of c.entries) { const k = window.H.model.read(e).kind; if (k in o && e.date === window.H.today()) o[k] += e.paise; } return o; }); /* today only */
+  has(await s.text('#money-card h2'), 'Money collected'); eq(await s.text('[data-money-collected="today"]'), rupee(m.payment)); has(await s.text('[data-money-out="today"]'), rupee(m.refund)); has(await s.text('[data-money-out="today"]'), rupee(m.return)); assert.ok(m.refund > 0 && m.return > 0);
+});
+test('Money collected cards: today, last 7 days and this month count only real payments on those dates; they match the Payments History', async s => {
+  await s.demo(); await s.p.evaluate(() => { const H = window.H, db = H.ledger.copy(), c = db.customers[0], now = H.today(), add = (n, p) => H.model.addPayment(db, c, { to: 'advance', paise: p, date: H.addDays(now, n), method: 'cash', note: 'w' + n });
+    add(0, 10000); add(-3, 2000); add(-8, 300); add(-40, 70); add(5, 9999); H.ledger.commit(db); });
+  await dashGo(s); const now = await s.p.evaluate(() => window.H.today()); const sum = async (from, to) => s.p.evaluate(([f, t]) => { let a = 0; for (const c of window.H.ledger.data.customers) for (const e of c.entries) { if (window.H.model.read(e).kind === 'payment' && e.date >= f && e.date <= t) a += e.paise; } return a; }, [from, to]);
+  const days = n => s.p.evaluate(([d, k]) => window.H.addDays(d, k), [now, n]); const monthStart = now.slice(0, 7) + '-01';
+  eq(await s.text('[data-money-collected="today"]'), rupee(await sum(now, now))); eq(await s.text('[data-money-collected="week"]'), rupee(await sum(await days(-6), now))); eq(await s.text('[data-money-collected="month"]'), rupee(await sum(monthStart, now)));
+  /* the +5 days future payment is in none of the windows */
+  assert.ok((await sum(now, now)) >= 10000); const all = await sum('2000-01-01', await days(5)); assert.ok(all > (await sum('2000-01-01', now)));
+  /* same number as Payments > History filtered to the same dates */
+  await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('#pay-tab-history'); await s.p.click('#pay-tab-history'); await s.p.waitForSelector('#pay-sums'); await s.p.fill('#pay-f-from', await days(-6)); await s.p.fill('#pay-f-to', now);
+  eq(await s.text('[data-sum-payment]'), rupee(await sum(await days(-6), now)));
+});
+test('Sales figures on the dashboard are unchanged and Returns stay separate (sales today still counts deliveries only)', async s => {
+  await s.demo(); const before = await (async () => { await dashGo(s); return { today: await s.text('#stat-today'), all: await s.text('#stat-sales') }; })();
+  const o = await soldOrder(s, '9300000041'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }] }); await dashGo(s);
+  const expectAll = await s.p.evaluate(() => window.H.money(window.H.sum(window.H.delivered()))); eq(await s.text('#stat-sales'), expectAll); assert.notStrictEqual(await s.text('#stat-sales'), before.all);
+});
+test('Dashboard is shopkeeper-only: customer pages show no To collect, advances or money collected', async s => {
+  await fresh5d(s, ABC); for (const h of ['#/shop', '#/shop/orders', '#/admin/payments-x']) { await s.go(h); const t = await s.p.evaluate(() => document.body.innerText); assert.ok(!/To collect|Advances held|Net after all advances|Money collected/.test(t), h); }
+});
+test('The dashboard only reads: nothing in storage changes', async s => {
+  await fresh5d(s, ABC); const before = await rawBoth(s); await dashGo(s); await ledgerGo(s); assert.deepStrictEqual(await rawBoth(s), before);
+});
+test('Dashboard and Ledger in Hindi and Telugu: translated, no English left; fits 375px and 320px', async s => {
+  await fresh5d(s, ABC.map(x => ({ ...x, name: 'Ramesh ' + x.phone.slice(-1) })));
+  for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await dashGo(s); const a = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('page').innerText }));
+      await ledgerGo(s); const b = await s.p.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, txt: document.getElementById('ledger-view').innerText }));
+      for (const r of [a, b]) { assert.ok(r.over <= 0, lang + w + ' overflow ' + r.over); const en = r.txt.match(/\b(To collect|Advances|Net after|Today|Last 7 days|This month|Money collected|Refunds paid|Goods returned|Collected|customer\(s\))\b/); assert.ok(!en, lang + ' English: ' + (en && en[0])); } } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('Dashboard and Ledger fit 375px and 320px in English', async s => {
+  await fresh5d(s, ABC); for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await dashGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); await ledgerGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
+  await s.p.setViewportSize({ width: 375, height: 800 });
 });
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {

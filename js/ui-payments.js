@@ -112,10 +112,7 @@ function historyView() {
    an order that is unpaid stays unpaid even when the customer holds an advance. */
 const STATUS_EN = { unpaid: 'Unpaid', partPaid: 'Part Paid', partReturned: 'Partially Returned', returned: 'Returned', paid: 'Paid' };
 const net0 = c => Math.max(0, H.balanceOf(c)); /* what this customer really owes: never below zero */
-function globalTotals() {
-  const cs = H.ledger.data.customers;
-  return { collect: cs.reduce((a, c) => a + net0(c), 0), ahead: cs.reduce((a, c) => a + Math.max(0, -H.balanceOf(c)), 0), dash: H.totalDue() };
-}
+function globalTotals() { const g = H.collectTotals(); return { collect: g.collect, ahead: g.ahead, dash: H.totalDue() }; }
 function dueGroups() {
   const today = H.today(), q = ps.bq.trim().toLowerCase().replace(/^#/, ''), digits = q.replace(/\D/g, ''), groups = [];
   const dated = ps.bfrom || ps.bto || ps.bage > 0 || ps.bstatus !== 'all';

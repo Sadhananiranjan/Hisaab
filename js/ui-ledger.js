@@ -546,9 +546,10 @@ H.ledgerUI = {
     undoArmed = false;
   },
   render() {
-    $('total-outstanding').textContent = money(H.totalDue());
-    const advances = db().customers.reduce((s, c) => s + Math.min(0, balanceOf(c)), 0);
-    $('advance-note').textContent = advances ? t('netAdvance', { amt: money(-advances) }) : '';
+    const g = H.collectTotals(db());
+    $('total-outstanding').textContent = money(g.collect);
+    $('advance-note').textContent = g.ahead ? t('dashAhead', { amt: money(g.ahead) }) : '';
+    $('net-note').textContent = g.ahead ? t('dashNet', { amt: money(g.net) }) : '';
     $('import-undo').textContent = t(undoArmed ? 'undoConfirm' : 'undo');
     $('import-go').textContent = t(pending ? 'importConfirm' : 'importGo');
     const onCustomer = !!current();
