@@ -1,8 +1,33 @@
-# Hisaab test report
+# Balaji Grocery Store: test report
 
-Run with `node tests/e2e.js` (Playwright + Chromium). Every test starts in a fresh browser session; the default window is 375px wide. Raw results: `tests/results.json`.
+> **Portfolio / demo project, not a live client deployment.** All shop data, customers, phone numbers and orders in the demo are invented.
 
-**Latest run (after Module 2): 151 tests. 151 PASS, 0 FAIL.** (116 earlier tests plus 35 new Module 2 tests.)
+Run with `node tests/e2e.js` (Playwright + Chromium). Every test starts in a fresh browser session; the default window is 375px wide. Raw results: `tests/results.json`. A word after the command filters tests, for example `node tests/e2e.js "Stage 5F"`.
+
+**Latest run (Stage 5F, final): 318 tests. 318 PASS, 0 FAIL, 0 skipped** (the runner has no skip option). Chromium only; no real phone, Safari or Firefox runs.
+
+## Stage log (Module 3 and Stage 5)
+| Stage | What it added | Tests after |
+|---|---|---|
+| Module 3, Stages 1-4 | order accounting, order fields and history, orders list and detail, customer timeline, shopkeeper-created orders (part payment, "Create and deliver now") | 247 (with 5A) |
+| 5A | return logic, stock restore, optional refund, CSV import fix for linked groups | 247 |
+| 5B | return card, refund option, return history, customer return status | 260 |
+| 5C | Payments screen (To collect, History) | 278 |
+| 5D | Dues by order, CSV, 40-customer paging | 293 |
+| 5E | Dashboard To collect, advances held beyond dues, net after advances, money collected | 305 |
+| 5F | Branding to Balaji Grocery Store, UI polish, final review | 318 |
+
+## Stage 5F checks
+- **Branding:** tab title, header, demo data, sample messages, file names and the no-JavaScript message use "Balaji Grocery Store"; no "Hisaab" or English "Kirana Store" on the main screens in English, Hindi or Telugu. The shopkeeper's editable shop name still works. Storage keys (`hisaab.*`) and the backup format id (`hisaab-backup`) are kept on purpose so older data and backups still load.
+- **Polish:** "1 customer owes money" / "N customers owe money"; the Ledger customer list shows "Advance ₹500" instead of a bare negative number; the unused `netAdvance` text is removed; Payments and storefront search placeholders fit at 320px in English and Hindi; the Part Paid badge stays on one line at 375px and 320px.
+- **Journey and reconciliation:** one test creates an order, delivers it with a part payment, pays the rest, returns and refunds, then checks that the dashboard, Ledger page, Payments and By order agree, and that a ledger CSV export and import leaves every figure unchanged.
+- **Privacy:** customer pages in all three languages show no balances, advances, refunds, To collect or ledger terms.
+
+## Needs real-device or native-speaker review (not done)
+- Telugu letter-spacing looks wide and the date shows a stray comma ("25, నవం 2026"). No unverified CSS or date changes were made.
+- The Telugu storefront search placeholder is slightly cut off at 320px in the home hero.
+- Hindi and Telugu wording has not been reviewed by native speakers. The Hindi and Telugu taglines still use the local word for a kirana (grocery) store.
+- Everything on real phones (touch, keyboard, UPI and WhatsApp links), Safari and Firefox.
 
 ## Failed tests
 

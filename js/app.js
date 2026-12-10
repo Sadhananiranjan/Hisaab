@@ -30,12 +30,12 @@ function drawChrome() {
   document.documentElement.lang = H.lang;
   document.body.dataset.area = area;
   const shop = H.ledger.data.shop;
-  $('shop-title').textContent = shop || 'Hisaab';
+  $('shop-title').textContent = shop || 'Balaji Grocery Store';
   $('shop-title').setAttribute('href', area === 'shop' ? '#/shop' : '#/admin');
   $('area-label').textContent = t(area === 'shop' ? 'tagline' : 'adminLabel');
   $('switch-area').textContent = t(area === 'shop' ? 'toAdmin' : 'toShop');
   $('switch-area').setAttribute('href', area === 'shop' ? '#/admin' : '#/shop');
-  document.title = (shop || 'Hisaab') + ' · ' + t(area === 'shop' ? 'tagline' : 'adminLabel');
+  document.title = (shop || 'Balaji Grocery Store') + ' · ' + t(area === 'shop' ? 'tagline' : 'adminLabel');
   const active = page === 'checkout' ? 'cart' : page === 'order' || page === 'confirmed' ? 'orders' : page;
   const inCart = H.cartCount();
   $('nav').replaceChildren(...NAV[area].map(([href, name, key]) => el('a', { href, 'aria-current': name === active ? 'page' : null },
@@ -130,7 +130,7 @@ $('lang').addEventListener('change', () => {
 $('download-raw').addEventListener('click', () => {
   let raw = {};
   try { raw = { ledger: localStorage.getItem(H.KEY), store: localStorage.getItem(H.STORE_KEY) }; } catch (e) {}
-  H.download('hisaab-saved-data.json', JSON.stringify(raw), 'application/json');
+  H.download('balaji-grocery-saved-data.json', JSON.stringify(raw), 'application/json');
 });
 $('skip').addEventListener('click', ev => { ev.preventDefault(); $('main').focus(); });
 

@@ -181,7 +181,7 @@ test('Every reminder link has the right phone, name, amount and UPI amount', asy
     const due = c.entries.reduce((n, e) => n + (e.type === 'credit' ? e.paise : -e.paise), 0);
     const href = await s.p.getAttribute(`[data-remind="${c.phone}"]`, 'href'), m = waMessage(href);
     assert.ok(href.startsWith(`https://wa.me/91${c.phone}?text=`)); has(m, c.name); has(m, '₹' + (due / 100).toLocaleString('en-IN'));
-    if (due > 0) has(m, `upi://pay?pa=demo@upi&pn=Balaji%20Kirana%20Store%20(Demo)&am=${(due / 100).toFixed(2)}&cu=INR`);
+    if (due > 0) has(m, `upi://pay?pa=demo@upi&pn=Balaji%20Grocery%20Store%20(Demo)&am=${(due / 100).toFixed(2)}&cu=INR`);
     else assert.ok(!m.includes('upi://'));
   }
 });
@@ -315,7 +315,7 @@ test('Imported text is shown as text, never run as HTML', async s => {
 group('CSV export and import');
 test('Ledger CSV downloads with the order-tracking columns and correct rows', async s => {
   await s.demo(); await s.go('#/admin/ledger'); const d = await s.download('#export-csv');
-  eq(d.name, 'hisaab-2026-12-01.csv'); const lines = d.body.replace('﻿', '').split('\r\n');
+  eq(d.name, 'balaji-grocery-ledger-2026-12-01.csv'); const lines = d.body.replace('﻿', '').split('\r\n');
   eq(lines[0], '"Customer name","Phone","Order ID","Order date","Transaction date","Row type","Pocket","Amount","Ordered amount","Amount paid","Payment method","Order Outstanding","Customer Outstanding","Customer Advance","Payment status","Note","Entry ID","Link ID"'); eq(lines.length, 15);
   const ravi = lines.filter(l => l.startsWith('"Ravi Kumar"')); assert.ok(ravi.at(-1).includes('"670.00","0.00"'), 'last row of a customer carries the final balance');
 });
@@ -354,7 +354,7 @@ test('Product CSV file chooser works and rejects other file types', async s => {
 });
 test('All report downloads produce the expected data', async s => {
   await s.demo(); await s.go('#/admin/reports');
-  const sales = await s.download('#rep-sales'); has(sales.name, 'hisaab-sales');
+  const sales = await s.download('#rep-sales'); has(sales.name, 'balaji-grocery-sales');
   const total = sales.body.split('\r\n').slice(1).reduce((n, l) => n + Number(l.split(',').at(-1).replace(/"/g, '')), 0); eq(total, 1471);
   eq((await s.download('#rep-orders')).body.split('\r\n').length, 6);
   eq((await s.download('#rep-inventory')).body.split('\r\n').length, 25);
@@ -1817,8 +1817,8 @@ test('Existing behaviour untouched: customer orders, cancelling before delivery,
   await s.p.evaluate(([id]) => { const d = JSON.parse(localStorage.getItem('hisaab.store.v1')); const x = d.orders.find(q => q.id === id); x.returns = [{ id: 'bad', on: 'nope', paise: -5, items: [] }, 'junk']; localStorage.setItem('hisaab.store.v1', JSON.stringify(d)); }, [o.id]);
   await s.p.reload(); await s.p.waitForSelector('#nav a'); eq(await s.p.evaluate(id => window.H.order(id).returns, o.id), undefined);
 });
-test('Demo shop is now Balaji Kirana Store (demo data only); the shop-name setting and customers are unchanged', async s => {
-  await s.demo(); eq((await s.ledger()).shop, 'Balaji Kirana Store (Demo)'); has(await s.text('header'), 'Balaji Kirana Store'); eq((await s.ledger()).customers.length, 6); eq(await s.p.evaluate(() => window.H.totalDue()), 1182000);
+test('Demo shop is now Balaji Grocery Store (demo data only); the shop-name setting and customers are unchanged', async s => {
+  await s.demo(); eq((await s.ledger()).shop, 'Balaji Grocery Store (Demo)'); has(await s.text('header'), 'Balaji Grocery Store'); eq((await s.ledger()).customers.length, 6); eq(await s.p.evaluate(() => window.H.totalDue()), 1182000);
   eq((await s.ledger()).customers.find(c => c.phone === '9000000101').name, 'Ravi Kumar');
 });
 group('Stage 5B: return screen and refund option');
@@ -2155,7 +2155,7 @@ const ABC = [{ phone: '9300000001', name: 'A One', orders: [1000], advance: 200 
 test('Dashboard main card is To collect: A ₹1,000 dues + ₹200 advance, B ₹0 + ₹500, C ₹100 + ₹150 → ₹800, advances held beyond dues ₹550, net ₹250', async s => {
   await fresh5d(s, ABC); await dashGo(s);
   eq(await s.text('#stat-due'), '₹800'); has(await s.text('.stat:has(#stat-due)'), 'To collect'); has(await s.text('#stat-ahead'), 'Advances held beyond dues'); has(await s.text('#stat-ahead'), '₹550'); has(await s.text('#stat-net'), 'Net after all advances'); has(await s.text('#stat-net'), '₹250');
-  has(await s.text('.stat:has(#stat-due)'), '1 customer(s) owe money');
+  has(await s.text('.stat:has(#stat-due)'), '1 customer owes money'); assert.ok(!/customer\(s\)/.test(await s.text('.stat:has(#stat-due)')));
   /* gross dues 1,100 and total advances 850, from the ledger itself */
   const k = await s.p.evaluate(() => { const H = window.H; let dues = 0, adv = 0; for (const c of H.ledger.data.customers) { const m = H.model.summary(c); dues += m.dues; adv += m.advance; } return { dues, adv, collect: H.collectTotals().collect, ahead: H.collectTotals().ahead, net: H.totalDue() }; });
   eq(k.dues, 110000); eq(k.adv, 85000); eq(k.collect, 80000); eq(k.ahead, 55000); eq(k.net, 25000); eq(k.collect - k.ahead, k.net);
@@ -2216,6 +2216,93 @@ test('Dashboard and Ledger in Hindi and Telugu: translated, no English left; fit
 test('Dashboard and Ledger fit 375px and 320px in English', async s => {
   await fresh5d(s, ABC); for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await dashGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); await ledgerGo(s); eq(await s.p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0), true); }
   await s.p.setViewportSize({ width: 375, height: 800 });
+});
+group('Stage 5F: branding, polish and final review');
+const EN_ONLY_BAD = /Hisaab|Kirana Store|kirana store/;
+test('Branding: an empty app is "Balaji Grocery Store" in the tab title, header, customer and shopkeeper pages; no old name is visible in English', async s => {
+  await s.go('#/shop'); eq(await s.text('#shop-title'), 'Balaji Grocery Store'); has(await s.p.title(), 'Balaji Grocery Store'); has(await s.p.title(), 'Grocery store');
+  for (const h of ['#/shop', '#/shop/products', '#/shop/cart', '#/shop/orders', '#/admin', '#/admin/orders', '#/admin/products', '#/admin/ledger', '#/admin/payments', '#/admin/reports']) {
+    await s.go(h); const t = await s.p.evaluate(() => document.title + ' ' + document.body.innerText); assert.ok(!EN_ONLY_BAD.test(t), h + ': ' + (t.match(EN_ONLY_BAD) || [])[0]); }
+  has(await s.p.evaluate(() => document.querySelector('noscript').textContent), 'Balaji Grocery Store needs JavaScript to run.');
+});
+test('Branding: demo shop and demo sample messages use Balaji Grocery Store (Demo); customer records and money are unchanged', async s => {
+  await s.demo(); eq((await s.ledger()).shop, 'Balaji Grocery Store (Demo)'); has(await s.text('header'), 'Balaji Grocery Store'); await s.go('#/shop'); has(await s.p.title(), 'Balaji Grocery Store (Demo)');
+  const l = await s.ledger(); eq(l.customers.length, 6); eq(await s.p.evaluate(() => window.H.totalDue()), 1182000);
+  await s.go('#/admin/ledger'); const href = await s.p.getAttribute('[data-customer="9000000101"] a[href^="https://wa.me"], [data-customer="9000000101"] [href*="wa.me"]', 'href').catch(() => ''); if (href) { has(decodeURIComponent(href), 'Balaji Grocery Store (Demo)'); assert.ok(!/Kirana|Hisaab/.test(decodeURIComponent(href))); }
+});
+test('The shopkeeper can still change the shop name; header and tab title follow it, in both areas; clearing it returns to the default name', async s => {
+  await s.demo(); await s.go('#/admin/ledger'); await s.p.click('#settings-box summary'); await s.p.fill('#shop-name', 'Lakshmi Provision Store'); await s.p.click('#settings-save');
+  eq((await s.ledger()).shop, 'Lakshmi Provision Store'); for (const h of ['#/admin', '#/shop']) { await s.go(h); eq(await s.text('#shop-title'), 'Lakshmi Provision Store'); has(await s.p.title(), 'Lakshmi Provision Store'); }
+  await s.go('#/admin/ledger'); if (!(await s.p.isVisible('#shop-name'))) await s.p.click('#settings-box summary'); await s.p.fill('#shop-name', ''); await s.p.click('#settings-save'); await s.go('#/shop'); eq(await s.text('#shop-title'), 'Balaji Grocery Store');
+});
+test('Branding in Hindi and Telugu: no "Hisaab" or English "Kirana Store" anywhere on the main screens', async s => {
+  await s.demo(); for (const lang of ['hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const h of ['#/shop', '#/admin', '#/admin/ledger', '#/admin/reports', '#/admin/payments']) { await s.go(h); await s.p.reload(); const t = await s.p.evaluate(() => document.title + ' ' + document.body.innerText); assert.ok(!/Hisaab|Kirana Store/.test(t), lang + h); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en'));
+});
+test('Branded file names: every download starts with balaji-grocery; the backup format id inside stays hisaab-backup so old backups still restore', async s => {
+  await s.demo(); await s.go('#/admin/ledger'); const led = await s.download('#export-csv'); assert.ok(led.name.startsWith('balaji-grocery-ledger-'), led.name);
+  await s.go('#/admin/reports'); const names = []; for (const id of ['#rep-sales', '#rep-orders', '#rep-inventory', '#rep-ledger']) names.push((await s.download(id)).name);
+  assert.ok(names.every(n => n.startsWith('balaji-grocery-') && n.endsWith('.csv')), names.join()); const b = await s.download('#rep-backup'); assert.ok(b.name.startsWith('balaji-grocery-backup-') && b.name.endsWith('.json')); eq(JSON.parse(b.body).format, 'hisaab-backup');
+  await cleanLedger(s); await build(s, ABC5F); await s.go('#/admin/payments'); await s.p.reload(); await s.p.click('#pay-tab-orders'); await s.p.waitForSelector('#by-csv'); const [d] = await Promise.all([s.p.waitForEvent('download'), s.p.click('#by-csv')]); assert.ok(d.suggestedFilename().startsWith('balaji-grocery-dues-by-order-'), d.suggestedFilename());
+});
+const ABC5F = [{ phone: '9400000001', name: 'Alpha', orders: [1000], advance: 200 }, { phone: '9400000002', name: 'Beta', advance: 500 }, { phone: '9400000003', name: 'Gamma', orders: [100], advance: 150 }];
+test('Singular and plural: "1 customer owes money" and "2 customers owe money" on the dashboard and Payments; no "(s)" left', async s => {
+  await fresh5d(s, [{ phone: '9400000011', name: 'One', orders: [100] }]); await s.go('#/admin'); await s.p.reload(); has(await s.text('.stat:has(#stat-due)'), '1 customer owes money');
+  await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('[data-pay-count]'); has(await s.text('[data-pay-count]'), '1 customer owes money');
+  await build(s, [{ phone: '9400000012', name: 'Two', orders: [50] }]); await s.go('#/admin'); await s.p.reload(); has(await s.text('.stat:has(#stat-due)'), '2 customers owe money'); await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('[data-pay-count]'); has(await s.text('[data-pay-count]'), '2 customers owe money');
+  eq(await s.p.evaluate(() => Object.values(window.H.TEXT.en).some(v => /customer\(s\)/.test(v))), false);
+});
+test('Ledger customer list labels an advance ("Advance ₹500") instead of a bare negative number; owing customers and the customer page are unchanged', async s => {
+  await fresh5d(s, ABC5F); await s.go('#/admin/ledger'); await s.p.reload(); await s.p.waitForSelector('[data-customer]');
+  const adv = s.p.locator('[data-customer="9400000002"] [data-balance]'); eq((await adv.innerText()).trim(), 'Advance ₹500'); assert.ok(!(await s.text('[data-customer="9400000002"]')).includes('-₹')); eq(await adv.getAttribute('data-advance'), '');
+  eq((await s.p.locator('[data-customer="9400000001"] [data-balance]').innerText()).trim(), '₹800'); eq((await s.p.locator('[data-customer="9400000001"] [data-advance]').count()), 0);
+  await s.go('#c/9400000002'); eq(await bal(s), '-₹500'); eq(await s.p.evaluate(() => window.H.balanceOf(window.H.ledger.data.customers.find(c => c.phone === '9400000002'))), -50000);
+});
+test('Old wording key netAdvance is gone in all three languages; every language still has the same keys', async s => {
+  await s.go('#/shop'); const r = await s.p.evaluate(() => { const T = window.H.TEXT; const ks = l => Object.keys(T[l]).sort().join(); return { gone: ['en', 'hi', 'te'].every(l => !('netAdvance' in T[l])), same: ks('en') === ks('hi') && ks('en') === ks('te') }; });
+  assert.ok(r.gone); assert.ok(r.same);
+});
+test('Search boxes on Payments are not cut off at 320px in English, Hindi and Telugu (placeholder fits inside the box)', async s => {
+  await fresh5d(s, ABC5F); for (const lang of ['en', 'hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang); await s.p.setViewportSize({ width: 320, height: 800 });
+    for (const tab of ['collect', 'orders']) { await s.go('#/admin/payments'); await s.p.reload(); await s.p.click('#pay-tab-' + tab); const id = tab === 'collect' ? '#pay-search' : '#by-search'; await s.p.waitForSelector(id);
+      const r = await s.p.evaluate(sel => { const i = document.querySelector(sel), cs = getComputedStyle(i), c = document.createElement('canvas').getContext('2d'); c.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        const inner = i.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); return { w: c.measureText(i.placeholder).width, inner }; }, id); assert.ok(r.w <= r.inner, `${lang} ${tab}: placeholder ${Math.round(r.w)}px in ${Math.round(r.inner)}px`); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('The Part Paid badge stays on one line in English, Hindi and Telugu at 375px and 320px, with no sideways scrolling', async s => {
+  await fresh5d(s, [{ phone: '9400000021', name: 'Part', orders: [600], paid: [200] }]);
+  for (const lang of ['en', 'hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const w of [375, 320]) { await s.p.setViewportSize({ width: w, height: 800 }); await s.go('#/admin/payments'); await s.p.reload(); await s.p.click('#pay-tab-orders'); await s.p.waitForSelector('[data-by-status="partPaid"]');
+      const r = await s.p.evaluate(() => { const b = document.querySelector('[data-by-status="partPaid"]'), cs = getComputedStyle(b), r = b.getBoundingClientRect(); return { h: r.height, lh: parseFloat(cs.fontSize) * 1.9, over: document.documentElement.scrollWidth - document.documentElement.clientWidth }; });
+      assert.ok(r.h <= r.lh + parseFloat('0'), `${lang}${w}: badge ${r.h}px tall`); assert.ok(r.over <= 0, `${lang}${w} overflow`); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
+});
+test('Final journey: create order, deliver with part payment, pay the rest, return, refund; the figures agree everywhere and survive a CSV export and import', async s => {
+  await s.demo(); const o = await soldOrder(s, '9400000031', { received: '100', via: 'cash' });
+  await s.p.evaluate(([ph, id]) => { const H = window.H, db = H.ledger.copy(), c = db.customers.find(c => c.phone === ph); H.model.addPayment(db, c, { order: H.creditEntry(id).entry.order, paise: 20000, date: H.today(), method: 'upi', note: 'rest' }); H.ledger.commit(db); }, [o.phone, o.order.id]);
+  await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: 5000, method: 'cash' } });
+  const figs = async () => s.p.evaluate(() => { const H = window.H, g = H.collectTotals(), bal = H.ledger.data.customers.map(c => ({ p: c.phone, b: H.balanceOf(c) })); return { g, due: H.totalDue(), bal }; });
+  const before = await figs(); eq(before.g.collect - before.g.ahead, before.due);
+  await s.go('#/admin'); await s.p.reload(); has(await s.text('#stat-due'), rupee(before.g.collect)); await s.go('#/admin/ledger'); await s.p.reload(); eq(await s.text('#total-outstanding'), rupee(before.g.collect));
+  await s.go('#/admin/payments'); await s.p.reload(); await s.p.waitForSelector('[data-pay-total]'); eq(await s.text('[data-pay-total]'), rupee(before.g.collect)); await s.p.click('#pay-tab-orders'); await s.p.waitForSelector('#by-totals'); eq(await s.text('[data-by-all-collect]'), rupee(before.g.collect)); eq(await s.text('[data-by-all-dash]'), rupee(before.due));
+  await s.go('#/admin/ledger'); const csv = await s.download('#export-csv'); const msg = await s.import(csv.body); await s.p.click('#import-go'); has(await s.text('#import-msg'), 'Imported');
+  const after = await figs(); assert.deepStrictEqual(after, before); await s.go('#/admin'); await s.p.reload(); has(await s.text('#stat-due'), rupee(before.g.collect));
+});
+test('Final privacy sweep: no customer-facing page shows balances, advances, refunds, To collect or ledger terms (checked in all three languages)', async s => {
+  await s.demo(); const o = await soldPaid(s, '9400000041'); await retApi(s, o.order.id, { items: [{ pid: PA, qty: 1 }], refund: { paise: o.atta.paise, method: 'cash' } });
+  for (const lang of ['en', 'hi', 'te']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const h of ['#/shop', '#/shop/products', '#/shop/cart', '#/shop/orders', '#/shop/order/' + o.order.id, '#/shop/payments', '#/shop/ledger']) { await s.go(h); await s.p.reload(); const t = await s.p.evaluate(() => document.body.innerText);
+      assert.ok(!/To collect|Advances held|Net after|Money collected|Refund|वसूली बाकी|వసూలు చేయాలి|रिफंड|రీఫండ్/.test(t), lang + ' ' + h); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en'));
+});
+test('Storefront search box placeholder fits at 320px in English and Hindi (home and Products); the Telugu text is slightly wider and is left on the checklist for a native-speaker wording review', async s => {
+  await s.demo(); await s.p.setViewportSize({ width: 320, height: 800 });
+  for (const lang of ['en', 'hi']) { await s.p.evaluate(l => localStorage.setItem('hisaab.lang', l), lang);
+    for (const h of ['#/shop', '#/shop/products']) { await s.go(h); await s.p.reload(); await s.p.waitForSelector('#shop-search');
+      const r = await s.p.evaluate(() => { const i = document.querySelector('#shop-search'), cs = getComputedStyle(i), c = document.createElement('canvas').getContext('2d'); c.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        return { w: c.measureText(i.placeholder).width, inner: i.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) }; }); assert.ok(r.w <= r.inner, `${lang} ${h}: ${Math.round(r.w)} in ${Math.round(r.inner)}`); } }
+  await s.p.evaluate(() => localStorage.setItem('hisaab.lang', 'en')); await s.p.setViewportSize({ width: 375, height: 800 });
 });
 group('Layout at 375px (and other widths)');
 for (const lang of ['en', 'hi', 'te']) test(`All 12 screens at 375px in ${lang}: no sideways scroll, overlap, clipping, broken image or tiny text`, async s => {

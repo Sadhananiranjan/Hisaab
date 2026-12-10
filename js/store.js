@@ -540,7 +540,7 @@ H.demoLedger = () => {
     person('Venkatesh Rao', '9000000105', [['credit', 2900, 50, 'Rice bags']]),
     person('Anita Joseph', '9000000106', [['credit', 540, 15, 'Milk and bread'], ['payment', 540, 1, 'Cash']])
   ];
-  return { shop: 'Balaji Kirana Store (Demo)', upi: 'demo@upi', seq, customers };
+  return { shop: 'Balaji Grocery Store (Demo)', upi: 'demo@upi', seq, customers };
 };
 H.demoStore = () => {
   const now = today(), products = demoProducts();

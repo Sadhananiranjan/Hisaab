@@ -11,6 +11,11 @@ const balanceClass = b => 'amt ' + (b > 0 ? 'due' : 'paid');
 const errorKey = code => t(code);
 
 const remindButton = c => el('a', { class: 'btn wa', 'data-remind': c.phone, href: H.reminderLink(c), target: '_blank', rel: 'noopener' }, t('remind'));
+/* In the customer list a customer who is ahead shows "Advance ₹500" instead of a bare negative number. */
+function listBalance(bal) {
+  if (bal >= 0) return balanceBlock(bal);
+  return el('span', { class: balanceClass(bal) }, el('span', { 'data-balance': '', 'data-advance': '' }, t('advanceHeld', { amt: money(-bal) })));
+}
 function balanceBlock(bal) {
   return el('span', { class: balanceClass(bal) },
     el('span', { 'data-balance': '' }, money(bal)),
@@ -31,7 +36,7 @@ function renderHome() {
       el('a', { class: 'open', href: '#c/' + c.phone },
         el('span', { class: 'who' }, el('strong', {}, c.name), el('span', { class: 'muted' }, c.phone),
           info ? el('span', { class: 'muted block', 'data-days': info.days }, t(info.paid ? 'sincePay' : 'never', { n: info.days })) : null),
-        balanceBlock(balanceOf(c))),
+        listBalance(balanceOf(c))),
       el('div', { class: 'actions' }, remindButton(c)));
   }));
   $('empty').textContent = list.length ? '' : t(!db().customers.length ? 'noCustomers' : q ? 'noMatch' : 'noOverdue');
@@ -479,11 +484,11 @@ $('import-undo').addEventListener('click', () => {
 
 $('export-csv').addEventListener('click', () => {
   if (!db().customers.length) return say('export-msg', t('nothingToExport'), true);
-  H.downloadCsv('hisaab', H.ledgerCsvRows(db()));
+  H.downloadCsv('balaji-grocery-ledger', H.ledgerCsvRows(db()));
   say('export-msg', t('downloaded'), false);
 });
 $('export-json').addEventListener('click', () => {
-  H.download('hisaab-backup-' + H.today() + '.json', H.fullBackup(), 'application/json');
+  H.download('balaji-grocery-backup-' + H.today() + '.json', H.fullBackup(), 'application/json');
   say('export-msg', t('downloaded'), false);
 });
 

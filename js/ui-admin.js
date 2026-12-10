@@ -15,7 +15,7 @@ const stat = (id, label, value, sub, link) => el(link ? 'a' : 'div', { class: 's
 
 /* "To collect" is the main figure. Advances are shown beside it, never set against someone else's dues. */
 function dueCard() {
-  const g = H.collectTotals(), sub = [t('payCustomers', { n: g.owing })];
+  const g = H.collectTotals(), sub = [H.owingText(g.owing)];
   const lines = g.ahead > 0 ? [el('span', { class: 'muted', id: 'stat-ahead' }, t('dashAhead', { amt: money(g.ahead) })), el('small', { class: 'muted', id: 'stat-net' }, t('dashNet', { amt: money(g.net) }))] : [];
   return el('a', { class: 'stat', href: '#/admin/payments' }, el('span', { class: 'muted' }, t('toCollect')), el('strong', { id: 'stat-due' }, money(g.collect)), el('span', { class: 'muted' }, sub[0]), ...lines);
 }
@@ -538,7 +538,7 @@ function csvImportCard() {
     el('p', { class: 'muted' }, t('importProductsHint')), el('label', { for: 'products-csv-file' }, t('chooseFile')), file, box,
     el('div', { class: 'actions' }, button, el('button', { type: 'button', class: 'ghost', id: 'inventory-csv', onclick: () => {
       if (!H.shopBox.data.products.length) return H.say('products-csv-msg', t('nothingToExport'), true);
-      H.downloadCsv('hisaab-inventory', H.inventoryCsvRows());
+      H.downloadCsv('balaji-grocery-inventory', H.inventoryCsvRows());
     } }, t('csvInventory'))),
     el('p', { class: 'msg', id: 'products-csv-msg', role: 'status' }));
 }
@@ -569,12 +569,12 @@ function reports() {
       H.downloadCsv(name, rows()); flash(t('downloaded'), false);
     } }, t('csv')));
   return [el('h1', {}, t('reports')), el('div', { class: 'report-grid' },
-    report('rep-sales', t('repSales'), t('repSalesText'), () => H.delivered().length, 'hisaab-sales', H.salesCsvRows),
-    report('rep-orders', t('orders'), t('repOrdersText'), () => s.orders.length, 'hisaab-orders', () => H.ordersCsvRows(s.orders)),
-    report('rep-inventory', t('inventory'), t('repInventoryText'), () => s.products.length, 'hisaab-inventory', H.inventoryCsvRows),
-    report('rep-ledger', t('ledger'), t('repLedgerText'), () => H.ledger.data.customers.length, 'hisaab', () => H.ledgerCsvRows(H.ledger.data)),
+    report('rep-sales', t('repSales'), t('repSalesText'), () => H.delivered().length, 'balaji-grocery-sales', H.salesCsvRows),
+    report('rep-orders', t('orders'), t('repOrdersText'), () => s.orders.length, 'balaji-grocery-orders', () => H.ordersCsvRows(s.orders)),
+    report('rep-inventory', t('inventory'), t('repInventoryText'), () => s.products.length, 'balaji-grocery-inventory', H.inventoryCsvRows),
+    report('rep-ledger', t('ledger'), t('repLedgerText'), () => H.ledger.data.customers.length, 'balaji-grocery-ledger', () => H.ledgerCsvRows(H.ledger.data)),
     el('section', { class: 'card' }, el('h2', {}, t('fullBackup')), el('p', { class: 'muted' }, t('backupText')),
-      el('button', { type: 'button', id: 'rep-backup', onclick: () => { H.download('hisaab-backup-' + H.today() + '.json', H.fullBackup(), 'application/json'); flash(t('downloaded'), false); } }, t('downloadBackup')),
+      el('button', { type: 'button', id: 'rep-backup', onclick: () => { H.download('balaji-grocery-backup-' + H.today() + '.json', H.fullBackup(), 'application/json'); flash(t('downloaded'), false); } }, t('downloadBackup')),
       el('a', { class: 'btn ghost', href: '#/admin/ledger' }, t('restoreLink'))))];
 }
 

@@ -266,3 +266,6 @@ footer { padding-top:8px; padding-bottom:24px; border-top:1px solid var(--line);
 .stat small { font-size:.8rem; }
 .money-row { border-top:1px solid var(--line); padding-top:6px; margin-top:6px; }
 .money-row p { margin:2px 0; }
+/* Stage 5F: keep a status badge on one line; the order title wraps instead */
+.by-order .total-row .badge { white-space:nowrap; flex:none; }
+.by-order .total-row strong { min-width:0; }

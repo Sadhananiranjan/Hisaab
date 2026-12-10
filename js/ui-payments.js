@@ -5,6 +5,7 @@
 const { el, t, money } = H;
 const M = H.model;
 const PAGE = 40;
+H.owingText = n => t(n === 1 ? 'payCustomer1' : 'payCustomers', { n });
 const ps = { tab: 'collect', sort: 'high', q: '', open: new Set(), customer: '', kind: 'all', method: '', from: '', to: '', shown: PAGE, bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0, bshown: PAGE };
 
 /* ---------- To collect ---------- */
@@ -44,7 +45,7 @@ function fillCollect() {
   const total = all.reduce((a, r) => a + r.net, 0), ahead = H.ledger.data.customers.reduce((a, c) => a + Math.max(0, -H.balanceOf(c)), 0);
   H.$('pay-total').replaceChildren(
     el('p', { class: 'total-row' }, el('span', {}, t('payToCollect')), el('strong', { 'data-pay-total': '' }, money(total))),
-    el('p', { class: 'muted', 'data-pay-count': all.length }, t('payCustomers', { n: all.length })),
+    el('p', { class: 'muted', 'data-pay-count': all.length }, H.owingText(all.length)),
     ahead > 0 ? el('p', { class: 'muted', 'data-pay-ahead': '' }, t('payAhead') + ': ' + money(ahead)) : '',
     el('p', { class: 'muted', 'data-pay-dash': '' }, t('payDash') + ': ' + money(H.totalDue())));
 }
@@ -181,7 +182,7 @@ function byOrderView() {
   const from = el('input', { id: 'by-from', type: 'date' }), to = el('input', { id: 'by-to', type: 'date' }); from.value = ps.bfrom; to.value = ps.bto;
   from.addEventListener('input', () => { ps.bfrom = from.value; redo(); }); to.addEventListener('input', () => { ps.bto = to.value; redo(); });
   const clear = el('button', { type: 'button', class: 'ghost', id: 'by-clear', onclick: () => { Object.assign(ps, { bq: '', bsort: 'old', bstatus: 'all', bfrom: '', bto: '', bage: 0, bshown: PAGE }); H.render(); } }, t('payClear'));
-  const csv = el('button', { type: 'button', id: 'by-csv', onclick: () => { const gs = dueGroups(); if (!gs.length) return H.say('page-msg', t('nothingToExport'), true); H.downloadCsv('hisaab-dues-by-order', byOrderCsv(gs)); H.say('page-msg', t('downloaded'), false); } }, t('csv'));
+  const csv = el('button', { type: 'button', id: 'by-csv', onclick: () => { const gs = dueGroups(); if (!gs.length) return H.say('page-msg', t('nothingToExport'), true); H.downloadCsv('balaji-grocery-dues-by-order', byOrderCsv(gs)); H.say('page-msg', t('downloaded'), false); } }, t('csv'));
   return [search, el('div', { class: 'card pay-filters' },
     sel('by-sort', t('paySort'), [['old', 'byOldest'], ['high', 'paySortHigh'], ['name', 'byName']], 'bsort'),
     sel('by-status', t('byStatusF'), [['all', 'payTypeAll'], ['unpaid', 'st_unpaid'], ['partPaid', 'st_partPaid']], 'bstatus'),
